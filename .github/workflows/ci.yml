@@ -1,0 +1,46 @@
+name: Rafiq Backend CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: ['**']
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26 (Latest)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f package.json ]; then
+            npm install
+          fi
+
+      - name: Security audit (Node.js packages)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm audit --audit-level=high
+          fi
+
+      - name: Run ESLint
+        run: |
+          if [ -f package.json ]; then
+            npm run lint --if-present
+          fi
+
+      - name: Run tests
+        run: |
+          if [ -f package.json ]; then
+            npm test --if-present
+          fi
