@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Build / Coverage / Temp
+dist/
+coverage/
+.cache/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
