@@ -9,10 +9,16 @@ export const keys = Object.freeze({
 });
 
 export function createRedisClient(url = process.env.REDIS_URL || 'redis://localhost:6379') {
-  return new Redis(url, {
+  const client = new Redis(url, {
     lazyConnect: true,
     maxRetriesPerRequest: null,
   });
+
+  client.on('error', (err) => {
+    console.error('[redis] client error:', err);
+  });
+
+  return client;
 }
 
 export const redis = createRedisClient();

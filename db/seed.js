@@ -23,6 +23,10 @@ export const SEED_IDS = Object.freeze({
 });
 
 export async function seedDatabase(dbPool = pool) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to run demo seed in production environment');
+  }
+
   const passwordHash = await bcrypt.hash('Pass@1234', 10);
 
   await withTransaction(async (client) => {
@@ -33,7 +37,7 @@ export async function seedDatabase(dbPool = pool) {
         accessibility_profile, emergency_notes, medical_updated_at, medical_updated_by,
         water_goal_cups, walking_goal_minutes, voice_persona, speech_speed, is_verified
       ) VALUES (
-        $1, '+201000000001', 'NAD482', 'nadia.saeed@rafiq.demo', 'Al-Hagah Nadia Saeed', 69, $2,
+        $1, '+201000000001', '482910', 'nadia.saeed@rafiq.demo', 'Al-Hagah Nadia Saeed', 69, $2,
         'Al-Agami, Alexandria, Egypt', 31.0956, 29.7604, 'O+',
         'large_text_voice', 'Severe Penicillin allergy. Keep blood pressure log handy.',
         now(), 'Fatima Saeed',

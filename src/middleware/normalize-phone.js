@@ -55,18 +55,23 @@ export function normalizePhoneMiddleware(fields = ['phone', 'companion_phone', '
     try {
       if (req.body && typeof req.body === 'object') {
         for (const field of fields) {
-          if (typeof req.body[field] === 'string') {
-            req.body[field] = normalizePhoneToE164(req.body[field]);
+          const val = req.body[field];
+          if (typeof val === 'string' && val.trim() !== '') {
+            req.body[field] = normalizePhoneToE164(val);
           }
         }
       }
 
-      if (req.query && typeof req.query === 'object') {
+      const queryObj = req.query;
+      if (queryObj && typeof queryObj === 'object') {
+        const normalizedQuery = { ...queryObj };
         for (const field of fields) {
-          if (typeof req.query[field] === 'string') {
-            req.query[field] = normalizePhoneToE164(req.query[field]);
+          const val = queryObj[field];
+          if (typeof val === 'string' && val.trim() !== '') {
+            normalizedQuery[field] = normalizePhoneToE164(val);
           }
         }
+        req.normalizedQuery = normalizedQuery;
       }
 
       next();

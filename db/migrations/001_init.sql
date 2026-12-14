@@ -3,7 +3,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS elder_user (
   user_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   phone                 VARCHAR(20) UNIQUE NOT NULL,
-  pairing_code          CHAR(6) UNIQUE NOT NULL,
+  pairing_code          CHAR(6) UNIQUE NOT NULL CHECK (pairing_code ~ '^[0-9]{6}$'),
   email                 VARCHAR(120) UNIQUE,
   name                  VARCHAR(100) NOT NULL,
   age                   INT CHECK (age IS NULL OR (age >= 0 AND age <= 150)),
@@ -256,19 +256,13 @@ CREATE TABLE IF NOT EXISTS location_log (
   timestamp   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_elder_allergy_user ON elder_allergy (user_id);
-CREATE INDEX IF NOT EXISTS idx_elder_condition_user ON elder_chronic_condition (user_id);
-CREATE INDEX IF NOT EXISTS idx_treating_doctor_user ON treating_doctor (user_id);
-CREATE INDEX IF NOT EXISTS idx_link_user ON elder_caregiver_link (user_id);
-CREATE INDEX IF NOT EXISTS idx_link_caregiver ON elder_caregiver_link (caregiver_id);
-CREATE INDEX IF NOT EXISTS idx_emergency_contact_user ON emergency_contact (user_id);
-CREATE INDEX IF NOT EXISTS idx_emergency_event_user_status ON emergency_event (user_id, status);
+CREATE INDEX IF NOT EXISTS idx_link_caregiver_status ON elder_caregiver_link (caregiver_id, consent_status);
+CREATE INDEX IF NOT EXISTS idx_emergency_event_active ON emergency_event (user_id, triggered_at DESC) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_emergency_action_event ON emergency_action (event_id);
-CREATE INDEX IF NOT EXISTS idx_saved_hospital_user ON saved_hospital (user_id);
 CREATE INDEX IF NOT EXISTS idx_visit_plan_user_sched ON visit_plan (user_id, scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_reminder_user_time ON reminder (user_id, scheduled_time);
 CREATE INDEX IF NOT EXISTS idx_daily_checkin_user_created ON daily_checkin (user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_notification_user_status ON notification (user_id, status);
-CREATE INDEX IF NOT EXISTS idx_notification_caregiver ON notification (caregiver_id);
+CREATE INDEX IF NOT EXISTS idx_notification_user_unread ON notification (user_id, delivered_at DESC) WHERE status = 'unread';
+CREATE INDEX IF NOT EXISTS idx_notification_caregiver_delivered ON notification (caregiver_id, delivered_at DESC) WHERE caregiver_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_voice_interaction_user_ts ON voice_interaction (user_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_location_log_user_ts ON location_log (user_id, timestamp DESC);

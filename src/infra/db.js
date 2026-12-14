@@ -1,7 +1,23 @@
 import pg from 'pg';
 
-export function createDbPool(connectionString = process.env.DATABASE_URL) {
-  return new pg.Pool({ connectionString });
+const DEFAULT_POOL_CONFIG = Object.freeze({
+  max: 20,
+  connectionTimeoutMillis: 5000,
+  idleTimeoutMillis: 30000,
+});
+
+export function createDbPool(connectionString = process.env.DATABASE_URL, options = {}) {
+  const dbPool = new pg.Pool({
+    ...DEFAULT_POOL_CONFIG,
+    ...options,
+    connectionString,
+  });
+
+  dbPool.on('error', (err) => {
+    console.error('[db] unexpected idle client error:', err);
+  });
+
+  return dbPool;
 }
 
 export const pool = createDbPool();

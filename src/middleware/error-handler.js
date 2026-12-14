@@ -30,6 +30,16 @@ export function errorHandler(err, _req, res, _next) {
     });
   }
 
+  if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err?.status === 400)) {
+    return res.status(400).json({
+      error: {
+        code: 'INVALID_JSON',
+        message_ar: 'صيغة JSON في الطلب غير صالحة',
+        message_en: 'Malformed JSON request body',
+      },
+    });
+  }
+
   if (err?.name === 'ZodError') {
     return res.status(400).json({
       error: {
@@ -39,6 +49,8 @@ export function errorHandler(err, _req, res, _next) {
       },
     });
   }
+
+  console.error('[error-handler] unexpected error:', err);
 
   return res.status(500).json({
     error: {

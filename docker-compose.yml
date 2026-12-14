@@ -1,3 +1,4 @@
+# Local development only — do not use these credentials or compose settings in production.
 services:
   postgres:
     image: postgres:15-alpine
@@ -8,7 +9,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rafiq_dev_pass}
       POSTGRES_DB: ${POSTGRES_DB:-rafiq_demo}
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - rafiq_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +23,7 @@ services:
     container_name: rafiq-redis
     restart: unless-stopped
     ports:
-      - '${REDIS_PORT:-6379}:6379'
+      - '127.0.0.1:${REDIS_PORT:-6379}:6379'
     volumes:
       - rafiq_redisdata:/data
     healthcheck:
