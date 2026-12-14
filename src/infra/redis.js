@@ -4,6 +4,10 @@ export const keys = Object.freeze({
   otp: (phone) => `otp:${phone}`,
   otpReset: (phone) => `otp:reset:${phone}`,
   otpRate: (phone) => `otp:rate:${phone}`,
+  otpCooldown: (phone) => `otp:cooldown:${phone}`,
+  resetToken: (tokenHash) => `otp:reset-token:${tokenHash}`,
+  refreshToken: (tokenHash) => `rt:${tokenHash}`,
+  userRefreshSet: (userId) => `rt:user:${userId}`,
   idem: (userId, route, key) => `idem:${userId}:${route}:${key}`,
   sosState: (sosId) => `sos:${sosId}:state`,
 });
