@@ -2,6 +2,7 @@
 
 > **Team:** 3 Backend Engineers (Node.js + Plain JavaScript ESM · No TypeScript · No ORM)  
 > **Client:** Flutter Dual-Role App (`elderlyassistant` — Figma v4 Frosted Glass)  
+> **Authoritative Contract:** See [`docs/BACKEND_AND_AI_REQUIREMENTS.md`](./BACKEND_AND_AI_REQUIREMENTS.md) for the latest REST, Socket.io, 19-table BCNF, and AI service specifications.  
 
 ---
 
@@ -45,9 +46,9 @@ src/
     ├── reminders/                  # 3.3 Reminders CRUD, Log-Dose (+stock & low-stock alert), Refill
     ├── hospitals-visits/           # 3.4 Nearby Hospitals, VisitPlan CRUD/Cancel + visit_plan_synced
     ├── emergency-sos/              # 3.5 Trigger SOS, 12s BullMQ Escalation, Patch Status, Contact Order
-    ├── way-home-safe-zone/         # 3.6 Safe Zone Get/Put, Location Log, Way-Home Route
+    ├── way-home-safe-zone/         # 3.6 Saved Home Address, Location Log, Way-Home Route
     ├── checkins-reports/           # 3.7 Daily Check-In, Weekly Report (+PDF), Notifications
-    └── voice/                      # 5.2 Voice Interact -> FastAPI + voice_interaction log
+    └── voice/                      # 5.2 Voice Interact, TTS, Voice Settings -> FastAPI + voice_interaction log
 ```
 
 ---
@@ -135,8 +136,9 @@ src/
   - **Side Effects:** `pending → completed` decrements `remaining_pills` by 1 (`completed → pending` increments by 1). If `remaining_pills <= 5`, insert `low_stock` `notification` + emit `low_stock_alert` & `reminder_synced`.
 - `PATCH /api/reminders/:reminderId/refill` — `{ remaining_pills }` + emit `reminder_synced`.
 
-### 5.4 Hospitals & Visit Plans
-- `GET /api/hospitals/nearby?lat=&lng=&specialty=&q=` — returns verified `healthcare_provider` rows with `latitude`, `longitude`, `distance_km`, `estimated_minutes`, `distance_label_ar`, `distance_label_en`, `specialties[]`, `phone`.
+### 5.4 Private Saved Hospitals & Visit Plans
+- `GET /api/hospitals/saved?user_id=&lat=&lng=&specialty=&q=` — returns private caregiver-saved `saved_hospital` rows for `user_id` with `latitude`, `longitude`, `distance_km`, `estimated_minutes`, `distance_label_ar`, `specialties[]`, `phone`.
+- `POST /api/hospitals`, `PUT /api/hospitals/:hospitalId`, `DELETE /api/hospitals/:hospitalId` — Caregiver Mobile JWT only (`403` for Web Portal/Admin); emits `saved_hospitals_synced`.
 - `GET /api/appointments?elder_id=` — returns `upcoming` and `past` `visit_plan` rows.
 - `POST /api/appointments`, `PATCH /api/appointments/:id`, `PATCH /api/appointments/:id/cancel` — emits Socket.io `visit_plan_synced`.
 
@@ -147,9 +149,9 @@ src/
 - `PUT /api/elders/:elderId/emergency-contacts/order` — `{ ordered_contact_ids: [...] }`.
 - `DELETE /api/elders/:elderId/emergency-contacts/:contactId` — **Rule:** Return `409 Conflict` if deleting would leave `0` active emergency contacts.
 
-### 5.6 Safe Zone, Location & Way Home
-- `GET /api/elders/:elderId/safe-zone` & `PUT /api/elders/:elderId/safe-zone` — `home_address`, `center_lat`, `center_lng`, `radius_meters`, `is_inside_safe_zone`, `last_seen_ar`, `last_seen_en`.
-- `POST /api/locations/log` — `{ user_id, lat, lng, context }` (opt-in only: `way_home`, `sos`, `nearby`, `safe_zone`).
+### 5.6 Saved Home Address, Foreground Location & Way Home
+- `GET /api/elders/:elderId/home-address` & `PUT /api/elders/:elderId/home-address` — `home_address`, `home_latitude`, `home_longitude` (foreground-only; zero background geofencing).
+- `POST /api/locations/log` — `{ user_id, lat, lng, context }` (foreground-only: `hospital_search`, `way_home`, `sos`).
 - `GET /api/way-home/route?origin_lat=&origin_lng=&dest_lat=&dest_lng=&mode=walking` — server-side Google Directions API (`language=ar`) returning `{ distance_meters, duration_minutes, polyline[], steps[] }`.
 
 ### 5.7 Check-Ins, Weekly Report & Notifications
@@ -157,10 +159,11 @@ src/
 - `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf` — 7-day adherence %, delta vs last week, daily breakdown, hydration avg, active days.
 - `GET /api/notifications?elder_id=&category=all|meds|sos|daily` & `PATCH /api/notifications/read-all`.
 
-### 5.8 AI Voice Bridge (`POST /api/voice/interact`)
-- Accepts `application/json` or `multipart/form-data` (`audio_file`).
-- Forwards to FastAPI `POST /ai/process-voice`, logs `voice_interaction` in PostgreSQL, enforces deterministic backend side effects, and returns `AiVoiceApiResponse` (`transcript`, `intent`, `entities`, `client_action`, `response_text`, `dose_logged`, `next_dose_time`, `audio_url`).
-- **All 9 Intents Required:** `EMERGENCY` (`<800ms` fast-path), `LOG_DOSE`, `CREATE_REMINDER`, `CHECK_REMINDERS`, `CHECK_APPOINTMENTS`, `FIND_HOSPITAL`, `WAY_HOME`, `CALL_FAMILY`, `GENERAL_QUESTION`.
+### 5.8 AI Voice Bridge & Medicine Box Scanner
+- `POST /api/voice/interact`: Accepts `application/json` or `multipart/form-data` (`audio_file`). Forwards `elder_context` to FastAPI `POST /ai/process-voice`, logs `voice_interaction` in PostgreSQL, enforces deterministic backend side effects, and returns `AiVoiceApiResponse` (`transcript`, `intent`, `entities`, `client_action`, `response_text`, `dose_logged`, `next_dose_time`, `audio_url: null`).
+- `POST /api/voice/tts` & `GET / PUT /api/me/voice-settings`: Proxies `POST /ai/tts` (`audio/wav`) and manages `voice_persona` (`warm | clear | family`) + `speech_rate`.
+- `POST /api/reminders/scan-box`: Accepts `multipart/form-data` (`image` <= 4 MB in RAM only), forwards to FastAPI `POST /ai/scan-medication`, discards image immediately.
+- **All 10 Intents Required:** `EMERGENCY` (`<800ms` fast-path), `LOG_DOSE`, `CREATE_REMINDER`, `CHECK_REMINDERS`, `CHECK_APPOINTMENTS`, `SYMPTOM_GUIDANCE`, `FIND_HOSPITAL`, `WAY_HOME`, `CALL_FAMILY`, `GENERAL_QUESTION`.
 
 ### 5.9 Socket.io Server → Client Events
 - `connection_ack` → `{ user_id, room, connected_at }`
@@ -177,9 +180,9 @@ src/
 ### Phase 0: Database & Core Infrastructure
 - [ ] **Project Setup:** Initialize `package.json` (`"type": "module"`), `.env.example`, `.gitignore`, Express `src/app.js`, and `src/server.js`.
 - [ ] **Database (Raw PostgreSQL `pg`):**
-  - [ ] Write `db/migrations/001_init.sql` (all 15 normalized tables + Figma v4 columns + indexes).
+  - [ ] Write `db/migrations/001_init.sql` (all 19 BCNF normalized tables + Figma v4 columns + indexes).
   - [ ] Build `src/infra/db/pool.js` (`pg.Pool`, `query()`, `withTransaction()`) and `src/infra/db/migrate.js`.
-  - [ ] Write a seed script for demo/test data (`elder_hassan`, `فاطمة`, `طارق`, `منى`, `مستشفى الأمل`).
+  - [ ] Write a seed script for demo/test data (`Al-Hagah Nadia Saeed` / `elder_nadia`, `فاطمة`, `طارق`, `منى`, `مستشفى الأمل`).
 - [ ] **Redis & BullMQ:** Build `src/infra/redis/client.js` (`ioredis` with `maxRetriesPerRequest: null`) and `src/infra/jobs/sosQueue.js`.
 - [ ] **Shared Middlewares (`src/middleware/`):**
   - [ ] `auth.js` (JWT verification & role check).
@@ -221,14 +224,14 @@ src/
   - [ ] `PATCH /api/emergency/:eventId` (`cancelled_by_elder` / `acknowledged` / `resolved` + Socket `emergency_acknowledged`).
   - [ ] `PUT /api/elders/:elderId/emergency-contacts/order` & `DELETE` (`409 Conflict` guard if last contact).
 - [ ] **Hospitals & Visits Slice (`features/hospitals-visits/`):**
-  - [ ] `GET /api/hospitals/nearby` (distance/ETA calculation + specialty/query filter).
+  - [ ] `GET /api/hospitals/saved` & `POST / PUT / DELETE /api/hospitals` (private per elder, caregiver-only writes + `saved_hospitals_synced`).
   - [ ] `GET /api/appointments`, `POST / PATCH / cancel /api/appointments` (+ Socket `visit_plan_synced`).
-- [ ] **Way Home & Safe Zone Slice (`features/way-home-safe-zone/`):**
+- [ ] **Way Home & Saved Home Slice (`features/way-home-safe-zone/`):**
   - [ ] `infra/maps/googleMapsClient.js` (server-side Google Directions API `language=ar` walking/driving + polyline).
-  - [ ] `GET / PUT /api/elders/:elderId/safe-zone`, `POST /api/locations/log`, `GET /api/way-home/route`.
-- [ ] **AI Voice Bridge Slice (`features/voice/`):**
-  - [ ] `infra/ai/fastApiClient.js` (`POST /ai/process-voice` supporting JSON + `multipart/form-data` audio).
-  - [ ] `POST /api/voice/interact` (log `voice_interaction`, run deterministic side effects for `CREATE_REMINDER` / `LOG_DOSE`, return `AiVoiceApiResponse` for all 9 intents).
+  - [ ] `GET / PUT /api/elders/:elderId/home-address`, `POST /api/locations/log`, `GET /api/way-home/route`.
+- [ ] **AI Voice Bridge & Scanner Slice (`features/voice/` + `features/reminders/`):**
+  - [ ] `infra/ai/fastApiClient.js` (`POST /ai/process-voice`, `POST /ai/tts`, `POST /ai/scan-medication`).
+  - [ ] `POST /api/voice/interact` (log `voice_interaction`, run deterministic side effects for `CREATE_REMINDER` / `LOG_DOSE`, return `AiVoiceApiResponse` for all 10 intents including `SYMPTOM_GUIDANCE`), `POST /api/voice/tts`, `GET / PUT /api/me/voice-settings`, and `POST /api/reminders/scan-box`.
 
 ---
 
