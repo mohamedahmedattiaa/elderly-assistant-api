@@ -3,8 +3,15 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { normalizePhoneMiddleware } from './middleware/normalize-phone.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { createAuthRouter } from './features/auth/auth-routes.js';
+import { createFamilyRouter } from './features/family/family-routes.js';
+import { createNoopSocketGateway } from './infra/socket.js';
 
-export function createApp() {
+export function createApp({
+  socket = createNoopSocketGateway(),
+  authRouter = createAuthRouter(),
+  familyRouter = createFamilyRouter({ socket }),
+} = {}) {
   const app = express();
 
   app.use(helmet());
@@ -19,6 +26,9 @@ export function createApp() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/family', familyRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -1,12 +1,22 @@
 import 'dotenv/config';
+import http from 'node:http';
 import { parseEnv } from './config/env.js';
-import { app } from './app.js';
+import { createApp } from './app.js';
 import { pool } from './infra/db.js';
 import { redis } from './infra/redis.js';
+import { createSocketGateway } from './infra/socket.js';
+import { verifyAccessToken } from './middleware/auth.js';
 
 const env = parseEnv();
 
-const server = app.listen(env.PORT, env.HOST, () => {
+const httpServer = http.createServer();
+const socket = createSocketGateway(httpServer, {
+  verifyToken: (token) => verifyAccessToken(token, env.JWT_SECRET),
+});
+const app = createApp({ socket });
+httpServer.on('request', app);
+
+httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`[server] elderly-assistant-api listening on http://${env.HOST}:${env.PORT}`);
 });
 
@@ -18,8 +28,10 @@ async function shutdown(signal) {
   console.log(`[server] received ${signal}, shutting down cleanly...`);
 
   try {
+    await socket.close();
+
     await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
+      httpServer.close((err) => (err ? reject(err) : resolve()));
     });
 
     await pool.end();
