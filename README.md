@@ -35,24 +35,26 @@ elderly-assistant-api/
 ## Getting Started
 
 ### Prerequisites
+
 - **Node.js `>= 26.0.0`** (LTS) and **npm**
 
 ### Install Dependencies
+
 ```bash
 npm install
 ```
 
 ### Available Scripts
 
-| Command | Description |
-| :--- | :--- |
-| `npm run dev` | Start API server in watch mode (`node --watch src/server.js`) |
-| `npm start` | Start API server (`node src/server.js`) |
-| `npm run lint` | Run ESLint across the repository |
-| `npm run format` | Format code with Prettier |
-| `npm run format:check` | Check formatting without modifying files |
-| `npm run format:watch` | Auto-format `src/` on changes (1s delay) |
-| `npm test` | Run tests using Node's built-in test runner (`node --test`) |
+| Command                | Description                                                   |
+| :--------------------- | :------------------------------------------------------------ |
+| `npm run dev`          | Start API server in watch mode (`node --watch src/server.js`) |
+| `npm start`            | Start API server (`node src/server.js`)                       |
+| `npm run lint`         | Run ESLint across the repository                              |
+| `npm run format`       | Format code with Prettier                                     |
+| `npm run format:check` | Check formatting without modifying files                      |
+| `npm run format:watch` | Auto-format `src/` on changes (1s delay)                      |
+| `npm test`             | Run tests using Node's built-in test runner (`node --test`)   |
 
 ---
 

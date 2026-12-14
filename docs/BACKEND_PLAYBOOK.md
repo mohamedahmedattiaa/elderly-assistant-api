@@ -120,7 +120,7 @@ src/
 - `POST /api/auth/verify-otp` — `{ phone, code, purpose: "register"|"password_reset" }` → returns `{ access_token, refresh_token, user_id, role, name, phone, home_address, pairing_code }`.
 - `POST /api/auth/login` — `{ phone, password, role }` → returns JWTs + user profile.
 - `POST /api/auth/forgot-password` & `POST /api/auth/reset-password` — OTP-based reset.
-- `POST /api/family/link-request` — `{ elder_code_or_phone, caregiver_name, relation, phone }` → looks up elder by `pairing_code` (`RFQ-4829`) or `phone`, inserts `pending` row in `elder_caregiver_link`.
+- `POST /api/family/link-request` — `{ elder_code_or_phone, caregiver_name, relation, phone }` → looks up elder by 6-digit `pairing_code` (`482910`) or `phone`, inserts `pending` row in `elder_caregiver_link`.
 - `PATCH /api/family/link-request/:requestId` — `{ status: "approved"|"declined" }`. **Rule:** If `approved`, atomically activate link **and** insert caregiver into `emergency_contact` at next `priority_order`.
 
 ### 5.2 Linked Elders, Medical Card & Permissions
@@ -193,7 +193,7 @@ src/
 ### Phase 1: Auth, Family Linking, Medical Card & Permissions
 - [ ] **SMS OTP Adapter (`infra/notifications/sms.js`):** Send 6-digit OTP, store in Redis (`TTL=300s`, `45s` resend cooldown).
 - [ ] **Auth Slice (`features/auth/`):**
-  - [ ] `POST /api/auth/register` (create unverified user + unique `RFQ-XXXX` pairing code for elders + send OTP).
+  - [ ] `POST /api/auth/register` (create unverified user + unique 6-digit numeric `pairing_code` (e.g. `482910`) for elders + send OTP).
   - [ ] `POST /api/auth/verify-otp` (verify 6-digit code, mark `is_verified = true`, return access & refresh JWTs).
   - [ ] `POST /api/auth/login`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`.
 - [ ] **Family Linking Slice (`features/family-linking/`):**
@@ -235,7 +235,7 @@ src/
 ## 7. Pre-Launch End-to-End Smoke Test Checklist
 
 - [ ] **Phone Auth & OTP:** Register `01001234567` → OTP arrives → `verify-otp` returns JWT + `pairing_code`.
-- [ ] **Family Link:** Caregiver submits `RFQ-4829` → Elder approves → Caregiver appears in `emergency_contact`.
+- [ ] **Family Link:** Caregiver submits `482910` → Elder approves → Caregiver appears in `emergency_contact`.
 - [ ] **Dose Sync & Low Stock:** Elder logs dose → Caregiver receives `reminder_synced` in `<500ms` and `remaining_pills` decrements.
 - [ ] **Visit Plan Sync:** Caregiver creates visit → Elder sees `visit_plan_synced` live with hospital pin.
 - [ ] **SOS Escalation Loop:** Elder triggers SOS → Priority #1 receives `alert_triggered` at `0s` → no answer → Priority #2 receives at `12s` → acknowledges → Elder sees `emergency_acknowledged`.
