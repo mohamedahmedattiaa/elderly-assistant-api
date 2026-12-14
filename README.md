@@ -59,3 +59,7 @@ npm install
 ## Documentation
 
 - **[Backend Master Playbook & Flutter Contract](./docs/BACKEND_PLAYBOOK.md)** — Architecture, design patterns, full REST/Socket.io/AI contracts, and the complete backend task backlog.
+
+## Real-time delivery
+
+Socket.IO client connections are temporarily rejected until authenticated elder-room authorization is implemented. Server-side event names and emitters remain in place, but real-time delivery is unavailable; clients cannot join rooms by supplying an elder ID.

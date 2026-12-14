@@ -17,3 +17,14 @@ coverage/
 # OS & Editor
 .DS_Store
 Thumbs.db
+
+# Local environment backups
+.env.*
+!.env.example
+
+# Backup files
+*.bak
+
+# Generated test artifacts
+weekly-report-test.pdf
+socket-client.js
