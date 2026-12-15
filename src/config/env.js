@@ -21,6 +21,11 @@ export const envSchema = z.object({
   JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
   SMS_PROVIDER: z.enum(['dev', 'twilio']).default('dev'),
+  SOS_ESCALATION_DELAY_MS: z.coerce.number().int().min(100).max(120000).default(12000),
+  SOS_INLINE_WORKER: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 export function parseEnv(source = process.env) {
