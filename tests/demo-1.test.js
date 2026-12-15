@@ -80,7 +80,12 @@ describe('DEMO-1: Migration tracking & seed production guard', () => {
           async query(q) {
             executed.push(q);
             if (q.includes('SELECT filename FROM _meta.schema_migrations')) {
-              return { rows: [{ filename: '001_init.sql' }] };
+              return {
+                rows: [
+                  { filename: '001_init.sql' },
+                  { filename: '002_deferrable_contact_priority.sql' },
+                ],
+              };
             }
             return { rows: [] };
           },
