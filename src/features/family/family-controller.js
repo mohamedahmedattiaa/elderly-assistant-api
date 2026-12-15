@@ -1,7 +1,5 @@
 import { z } from 'zod';
-import { AppError } from '../../middleware/error-handler.js';
-
-const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { assertUuid, UUID_REGEX, validate } from '../../utils/validate.js';
 
 const linkRequestSchema = z
   .object({
@@ -19,8 +17,8 @@ const respondSchema = z.object({
 });
 
 const updatePermissionsSchema = z.object({
-  elder_id: z.string().regex(uuidRegex).optional(),
-  caregiver_id: z.string().regex(uuidRegex).optional(),
+  elder_id: z.string().regex(UUID_REGEX).optional(),
+  caregiver_id: z.string().regex(UUID_REGEX).optional(),
   share_meds: z.boolean().optional(),
   share_missed_meds: z.boolean().optional(),
   share_sos: z.boolean().optional(),
@@ -29,17 +27,6 @@ const updatePermissionsSchema = z.object({
   caregiver_med_notifs: z.boolean().optional(),
   caregiver_daily_summary: z.boolean().optional(),
 });
-
-function validate(schema, payload) {
-  const parsed = schema.safeParse(payload);
-  if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((i) => `${i.path.join('.') || 'body'}: ${i.message}`)
-      .join('; ');
-    throw new AppError(400, 'VALIDATION_ERROR', 'البيانات المدخلة غير صالحة', details);
-  }
-  return parsed.data;
-}
 
 export function createFamilyController(service) {
   return {
@@ -59,15 +46,7 @@ export function createFamilyController(service) {
 
     async respondToLinkRequest(req, res, next) {
       try {
-        const { requestId } = req.params;
-        if (!uuidRegex.test(requestId)) {
-          throw new AppError(
-            400,
-            'INVALID_REQUEST',
-            'معرف الطلب غير صالح',
-            'requestId must be a valid UUID'
-          );
-        }
+        const requestId = assertUuid(req.params.requestId, 'requestId');
         const data = validate(respondSchema, req.body);
         const result = await service.respondToLinkRequest({
           elderId: req.user.user_id,
@@ -92,10 +71,17 @@ export function createFamilyController(service) {
     async getPermissions(req, res, next) {
       try {
         const querySource = req.normalizedQuery || req.query || {};
+        const elderId = querySource.elder_id
+          ? assertUuid(querySource.elder_id, 'elder_id')
+          : undefined;
+        const caregiverId = querySource.caregiver_id
+          ? assertUuid(querySource.caregiver_id, 'caregiver_id')
+          : undefined;
+
         const result = await service.getPermissions({
           actor: req.user,
-          elderId: querySource.elder_id,
-          caregiverId: querySource.caregiver_id,
+          elderId,
+          caregiverId,
         });
         return res.status(200).json(result);
       } catch (err) {

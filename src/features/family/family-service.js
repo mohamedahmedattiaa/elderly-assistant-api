@@ -1,6 +1,6 @@
 import { EVENTS } from '../../infra/events.js';
 import { AppError } from '../../middleware/error-handler.js';
-import { normalizePhoneToE164 } from '../../middleware/normalize-phone.js';
+import { normalizePhoneToE164, toWesternDigits } from '../../middleware/normalize-phone.js';
 
 function formatPermissions(row) {
   return {
@@ -19,13 +19,13 @@ function formatPermissions(row) {
 export function createFamilyService({ repo, socket, withTransaction }) {
   return {
     async createLinkRequest({ caregiverId, elderCodeOrPhone, relation = 'Family' }) {
-      const trimmed = elderCodeOrPhone.trim();
+      const normalizedInput = toWesternDigits(elderCodeOrPhone).trim();
       let elder;
 
-      if (/^\d{6}$/.test(trimmed)) {
-        elder = await repo.findElderByPairingCode(trimmed);
+      if (/^\d{6}$/.test(normalizedInput)) {
+        elder = await repo.findElderByPairingCode(normalizedInput);
       } else {
-        const e164 = normalizePhoneToE164(trimmed);
+        const e164 = normalizePhoneToE164(normalizedInput);
         elder = await repo.findElderByPhone(e164);
       }
 
@@ -171,6 +171,15 @@ export function createFamilyService({ repo, socket, withTransaction }) {
 
       if (!targetElderId) {
         throw new AppError(400, 'INVALID_REQUEST', 'معرف المسن مطلوب', 'elder_id is required');
+      }
+
+      if (!targetCaregiverId) {
+        throw new AppError(
+          400,
+          'INVALID_REQUEST',
+          'معرف المرافق مطلوب لتحديث الصلاحيات',
+          'caregiver_id is required when updating permissions'
+        );
       }
 
       const row = await repo.updatePermissions({

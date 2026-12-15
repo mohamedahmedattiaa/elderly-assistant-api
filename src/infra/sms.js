@@ -1,3 +1,5 @@
+const TWILIO_TIMEOUT_MS = 10_000;
+
 const providerFactories = {
   dev: () => ({
     async send(phone, text) {
@@ -27,6 +29,7 @@ const providerFactories = {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body,
+        signal: AbortSignal.timeout(TWILIO_TIMEOUT_MS),
       });
 
       if (!res.ok) {

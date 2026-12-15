@@ -107,12 +107,14 @@ export function createIdempotencyMiddleware({
         completed = true;
         const statusCode = res.statusCode;
 
-        if (statusCode >= 500) {
-          store.del(cacheKey).catch(() => {});
-        } else {
+        if (statusCode >= 200 && statusCode < 300) {
           store
             .set(cacheKey, { state: 'completed', statusCode, body: payload, bodyHash }, ttlSeconds)
-            .catch(() => {});
+            .catch((err) => console.error('[idempotency] failed to persist response:', err));
+        } else {
+          store
+            .del(cacheKey)
+            .catch((err) => console.error('[idempotency] failed to clear error lock:', err));
         }
 
         return originalJson(payload);
@@ -120,7 +122,9 @@ export function createIdempotencyMiddleware({
 
       res.on('close', () => {
         if (!completed) {
-          store.del(cacheKey).catch(() => {});
+          store
+            .del(cacheKey)
+            .catch((err) => console.error('[idempotency] failed to clear aborted lock:', err));
         }
       });
 

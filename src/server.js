@@ -9,12 +9,12 @@ import { verifyAccessToken } from './middleware/auth.js';
 
 const env = parseEnv();
 
-const httpServer = http.createServer();
+let activeApp = null;
+const httpServer = http.createServer((req, res) => activeApp(req, res));
 const socket = createSocketGateway(httpServer, {
   verifyToken: (token) => verifyAccessToken(token, env.JWT_SECRET),
 });
-const app = createApp({ socket });
-httpServer.on('request', app);
+activeApp = createApp({ socket });
 
 httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`[server] elderly-assistant-api listening on http://${env.HOST}:${env.PORT}`);

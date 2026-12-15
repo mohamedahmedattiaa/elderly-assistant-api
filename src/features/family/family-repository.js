@@ -98,14 +98,16 @@ export async function ensureEmergencyContact(
     return existing.rows[0];
   }
 
-  const maxRes = await client.query(
-    `SELECT COALESCE(MAX(priority_order), 0) AS max_priority
+  const usedRes = await client.query(
+    `SELECT priority_order
      FROM emergency_contact
-     WHERE user_id = $1`,
+     WHERE user_id = $1
+     FOR UPDATE`,
     [elderId]
   );
-  const nextPriority = Number(maxRes.rows[0].max_priority) + 1;
-  if (nextPriority > 3) {
+  const used = new Set(usedRes.rows.map((r) => Number(r.priority_order)));
+  const nextPriority = [1, 2, 3].find((slot) => !used.has(slot));
+  if (!nextPriority) {
     return null;
   }
 
@@ -182,14 +184,14 @@ export async function updatePermissions(
          caregiver_med_notifs = COALESCE($6, caregiver_med_notifs),
          caregiver_daily_summary = COALESCE($7, caregiver_daily_summary)
      WHERE user_id = $1
-       AND ($2::uuid IS NULL OR caregiver_id = $2)
+       AND caregiver_id = $2
        AND consent_status = 'approved'
      RETURNING link_id, user_id AS elder_id, caregiver_id,
                share_meds, share_sos, share_location,
                caregiver_med_notifs, caregiver_daily_summary`,
     [
       elderId,
-      caregiverId || null,
+      caregiverId,
       share_meds ?? null,
       share_sos ?? null,
       share_location ?? null,

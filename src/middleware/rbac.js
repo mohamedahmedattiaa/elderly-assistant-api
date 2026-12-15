@@ -1,18 +1,17 @@
 import { query } from '../infra/db.js';
+import { assertUuid } from '../utils/validate.js';
 import { AppError } from './error-handler.js';
 
 export const ACCESS = Object.freeze({
-  elder: Object.freeze({ ownData: 'read_write', privateMedical: true }),
-  family: Object.freeze({
-    ownData: 'none',
-    linkedElder: 'per_permissions',
-    privateMedical: 'per_permissions',
-  }),
-  admin: Object.freeze({ privateData: 'blocked', privateMedical: false }),
-  system_admin: Object.freeze({ privateData: 'blocked', privateMedical: false }),
+  elder: Object.freeze({ allowPrivateData: true }),
+  family: Object.freeze({ allowPrivateData: true }),
+  admin: Object.freeze({ allowPrivateData: false }),
+  system_admin: Object.freeze({ allowPrivateData: false }),
 });
 
 const PERMISSION_COLUMN_MAP = Object.freeze({
+  read_only: null,
+  can_view_medical_card: null,
   share_meds: 'share_meds',
   share_missed_meds: 'share_meds',
   share_sos: 'share_sos',
@@ -40,7 +39,7 @@ export function requireRole(...allowedRoles) {
 
 export function blockAdmin(req, _res, next) {
   const policy = ACCESS[req.user?.role];
-  if (policy?.privateData === 'blocked') {
+  if (policy && !policy.allowPrivateData) {
     return next(
       forbidden(
         'لا يُسمح لمسؤول النظام بالوصول إلى البيانات الطبية أو المستشفيات الخاصة',
@@ -73,7 +72,7 @@ export function createRequireConsent({ findApprovedLink = defaultFindApprovedLin
         }
 
         const policy = ACCESS[user.role];
-        if (!policy || policy.privateData === 'blocked') {
+        if (!policy || !policy.allowPrivateData) {
           return next(
             forbidden(
               'لا يُسمح بالوصول إلى بيانات المسن الخاصة',
@@ -93,6 +92,8 @@ export function createRequireConsent({ findApprovedLink = defaultFindApprovedLin
             new AppError(400, 'INVALID_REQUEST', 'معرف المسن مطلوب', 'Target elder_id is required')
           );
         }
+
+        assertUuid(elderId, 'elder_id');
 
         if (user.role === 'elder') {
           if (user.user_id !== elderId) {
@@ -117,9 +118,14 @@ export function createRequireConsent({ findApprovedLink = defaultFindApprovedLin
             );
           }
 
-          if (permission && permission !== 'read_only' && permission !== 'can_view_medical_card') {
+          if (permission) {
+            if (!Object.hasOwn(PERMISSION_COLUMN_MAP, permission)) {
+              return next(
+                forbidden('صلاحية غير معروفة', `Unknown consent permission: ${permission}`)
+              );
+            }
             const col = PERMISSION_COLUMN_MAP[permission];
-            if (!col || !link[col]) {
+            if (col !== null && !link[col]) {
               return next(
                 forbidden(
                   'لم يمنح المسن صلاحية الوصول لهذا القسم',

@@ -3,6 +3,8 @@ import { AppError } from '../../middleware/error-handler.js';
 
 const OTP_TTL_SECONDS = 300;
 const MAX_PAIRING_CODE_ATTEMPTS = 5;
+const DUMMY_PASSWORD_HASH = '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+const PHONE_CONSTRAINTS = new Set(['elder_user_phone_key', 'caregiver_phone_key']);
 
 function maskPhone(phone) {
   if (!phone || phone.length < 7) return phone;
@@ -26,6 +28,15 @@ function toPublicUser(user) {
     home_address: user.home_address ?? null,
     pairing_code: user.pairing_code ?? null,
   };
+}
+
+function phoneConflictError() {
+  return new AppError(
+    409,
+    'PHONE_ALREADY_REGISTERED',
+    'رقم الهاتف مسجل بالفعل',
+    'Phone number is already registered'
+  );
 }
 
 export function createAuthService({
@@ -68,12 +79,7 @@ export function createAuthService({
 
       const existing = await repo.findByPhone(phone);
       if (existing) {
-        throw new AppError(
-          409,
-          'PHONE_ALREADY_REGISTERED',
-          'رقم الهاتف مسجل بالفعل',
-          'Phone number is already registered'
-        );
+        throw phoneConflictError();
       }
 
       await otpStore.assertRateLimit(phone);
@@ -88,16 +94,30 @@ export function createAuthService({
             user = await repo.createElder({ name, phone, passwordHash, pairingCode });
             break;
           } catch (err) {
-            if (err?.code === '23505' && attempt < MAX_PAIRING_CODE_ATTEMPTS - 1) {
+            if (err?.code === '23505' && PHONE_CONSTRAINTS.has(err?.constraint)) {
+              throw phoneConflictError();
+            }
+            if (
+              err?.code === '23505' &&
+              err?.constraint === 'elder_user_pairing_code_key' &&
+              attempt < MAX_PAIRING_CODE_ATTEMPTS - 1
+            ) {
               continue;
             }
             throw err;
           }
         }
       } else {
-        user = await withTransaction((client) =>
-          repo.createCaregiverWithAccount({ name, phone, passwordHash }, client)
-        );
+        try {
+          user = await withTransaction((client) =>
+            repo.createCaregiverWithAccount({ name, phone, passwordHash }, client)
+          );
+        } catch (err) {
+          if (err?.code === '23505' && PHONE_CONSTRAINTS.has(err?.constraint)) {
+            throw phoneConflictError();
+          }
+          throw err;
+        }
       }
 
       const otp = await otpStore.create(phone, 'register');
@@ -145,14 +165,24 @@ export function createAuthService({
 
     async login({ phone, password, role }) {
       const user = await repo.findByPhone(phone, role || null);
-      const valid = user ? await hasher.compare(password, user.password_hash) : false;
+      const hashToCompare = user ? user.password_hash : DUMMY_PASSWORD_HASH;
+      const passwordMatches = await hasher.compare(password, hashToCompare);
 
-      if (!valid) {
+      if (!user || !passwordMatches) {
         throw new AppError(
           401,
           'INVALID_CREDENTIALS',
           'رقم الهاتف أو كلمة المرور غير صحيحة',
           'Invalid phone number or password'
+        );
+      }
+
+      if (!user.is_verified) {
+        throw new AppError(
+          403,
+          'PHONE_NOT_VERIFIED',
+          'يرجى تأكيد رقم الهاتف برمز التحقق أولاً',
+          'Phone number is not verified; please verify your OTP first'
         );
       }
 

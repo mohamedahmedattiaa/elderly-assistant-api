@@ -1,28 +1,21 @@
-import jwt from 'jsonwebtoken';
+import { verifyAccessToken } from '../infra/jwt.js';
 import { AppError } from './error-handler.js';
 
-const DEV_JWT_SECRET = 'dev-local-access-secret';
+export { verifyAccessToken };
 
-export function getAccessSecret() {
-  return process.env.JWT_SECRET || DEV_JWT_SECRET;
-}
-
-export function verifyAccessToken(token, secret = getAccessSecret()) {
-  const payload = jwt.verify(token, secret);
-  if (!payload || payload.type !== 'access' || !payload.sub || !payload.role) {
-    throw new Error('Invalid access token payload');
+function extractBearerToken(req) {
+  const header = req.get('Authorization');
+  if (!header || !header.startsWith('Bearer ')) {
+    return null;
   }
-  return {
-    user_id: payload.sub,
-    role: payload.role,
-    phone: payload.phone || null,
-  };
+  const token = header.slice(7).trim();
+  return token || null;
 }
 
 export function createRequireAuth({ verifyToken = verifyAccessToken } = {}) {
   return (req, _res, next) => {
-    const header = req.get('Authorization');
-    if (!header || !header.startsWith('Bearer ')) {
+    const token = extractBearerToken(req);
+    if (!token) {
       return next(
         new AppError(
           401,
@@ -30,13 +23,6 @@ export function createRequireAuth({ verifyToken = verifyAccessToken } = {}) {
           'يلزم تسجيل الدخول للوصول إلى هذا المسار',
           'Authentication token is missing'
         )
-      );
-    }
-
-    const token = header.slice(7).trim();
-    if (!token) {
-      return next(
-        new AppError(401, 'UNAUTHORIZED', 'رمز الدخول غير صالح', 'Authentication token is empty')
       );
     }
 
@@ -56,4 +42,21 @@ export function createRequireAuth({ verifyToken = verifyAccessToken } = {}) {
   };
 }
 
+export function createOptionalAuth({ verifyToken = verifyAccessToken } = {}) {
+  return (req, _res, next) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return next();
+    }
+
+    try {
+      req.user = verifyToken(token);
+    } catch {
+      req.user = undefined;
+    }
+    return next();
+  };
+}
+
 export const requireAuth = createRequireAuth();
+export const optionalAuth = createOptionalAuth();

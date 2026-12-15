@@ -8,14 +8,18 @@ import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
 import { withTransaction } from '../src/infra/db.js';
 import { EVENTS } from '../src/infra/events.js';
+import { createJwtTokenProvider, verifyAccessToken } from '../src/infra/jwt.js';
+import { createRedisOtpStore } from '../src/infra/otp-store.js';
+import { createRedisRefreshStore } from '../src/infra/refresh-store.js';
 import { createSmsProvider } from '../src/infra/sms.js';
 import { createSocketGateway, resolveUserRoom } from '../src/infra/socket.js';
-import { createRequireAuth, verifyAccessToken } from '../src/middleware/auth.js';
+import { createOptionalAuth, createRequireAuth } from '../src/middleware/auth.js';
 import { blockAdmin, createRequireConsent, requireRole } from '../src/middleware/rbac.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { createAuthService } from '../src/features/auth/auth-service.js';
-import { createAuthRouter, createJwtTokenProvider } from '../src/features/auth/auth-routes.js';
+import { createAuthRouter } from '../src/features/auth/auth-routes.js';
+import { ensureEmergencyContact } from '../src/features/family/family-repository.js';
 import { createFamilyService } from '../src/features/family/family-service.js';
 import { createFamilyRouter } from '../src/features/family/family-routes.js';
 
@@ -39,15 +43,66 @@ function createInMemoryIdemStore() {
   };
 }
 
+function createFakeRedisClient() {
+  const kv = new Map();
+  const sets = new Map();
+  return {
+    status: 'ready',
+    async connect() {},
+    async get(k) {
+      return kv.has(k) ? kv.get(k) : null;
+    },
+    async getdel(k) {
+      if (!kv.has(k)) return null;
+      const val = kv.get(k);
+      kv.delete(k);
+      return val;
+    },
+    async set(k, v) {
+      kv.set(k, String(v));
+      return 'OK';
+    },
+    async del(...ks) {
+      let n = 0;
+      for (const k of ks) {
+        if (kv.delete(k)) n += 1;
+        sets.delete(k);
+      }
+      return n;
+    },
+    async incr(k) {
+      const next = Number(kv.get(k) || 0) + 1;
+      kv.set(k, String(next));
+      return next;
+    },
+    async expire() {
+      return 1;
+    },
+    async sadd(k, v) {
+      if (!sets.has(k)) sets.set(k, new Set());
+      sets.get(k).add(v);
+      return 1;
+    },
+    async srem(k, v) {
+      if (sets.has(k)) sets.get(k).delete(v);
+      return 1;
+    },
+    async smembers(k) {
+      return sets.has(k) ? [...sets.get(k)] : [];
+    },
+  };
+}
+
 function createFakeAuthDeps() {
   const users = new Map();
   const otps = new Map();
   const resetTokens = new Map();
   const refreshHashes = new Map();
   const sentSms = [];
+  const accessSecret = 'test-access-secret-123456';
 
   const tokens = createJwtTokenProvider({
-    accessSecret: 'test-access-secret-123456',
+    accessSecret,
     refreshSecret: 'test-refresh-secret-123456',
     accessExpiresIn: '15m',
     refreshExpiresIn: '7d',
@@ -172,13 +227,20 @@ function createFakeAuthDeps() {
     withTransaction: async (fn) => fn({}),
   });
 
-  return { service, sentSms, refreshHashes, tokens };
+  return { service, sentSms, refreshHashes, tokens, accessSecret };
 }
 
-describe('DEMO-2: Auth endpoints (7 flows, SOLID D, rotation, no password_hash)', () => {
-  it('completes register, verify-otp, login, refresh rotation, logout, forgot & reset password', async () => {
-    const { service, sentSms, refreshHashes } = createFakeAuthDeps();
-    const app = createApp({ authRouter: createAuthRouter({ service }) });
+describe('DEMO-2: Auth endpoints (7 flows, verification gate, Bearer logout, rotation)', () => {
+  it('completes register, blocks unverified login, verify-otp, login, refresh, Bearer logout & reset', async () => {
+    const { service, sentSms, refreshHashes, accessSecret } = createFakeAuthDeps();
+    const app = createApp({
+      authRouter: createAuthRouter({
+        service,
+        optionalAuthMiddleware: createOptionalAuth({
+          verifyToken: (t) => verifyAccessToken(t, accessSecret),
+        }),
+      }),
+    });
     const server = app.listen(0, '127.0.0.1');
 
     try {
@@ -214,6 +276,14 @@ describe('DEMO-2: Auth endpoints (7 flows, SOLID D, rotation, no password_hash)'
       assert.equal(regBody.otp_sent, true);
       assert.equal('password_hash' in regBody, false);
       assert.equal(sentSms.length, 1);
+
+      const unverifiedLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: '01001234567', password: 'Password@123' }),
+      });
+      assert.equal(unverifiedLogin.status, 403);
+      assert.equal((await unverifiedLogin.json()).error.code, 'PHONE_NOT_VERIFIED');
 
       const verifyRes = await fetch(`${base}/api/auth/verify-otp`, {
         method: 'POST',
@@ -269,12 +339,15 @@ describe('DEMO-2: Auth endpoints (7 flows, SOLID D, rotation, no password_hash)'
       });
       assert.equal(reuseOldRefresh.status, 401);
 
-      const logoutRes = await fetch(`${base}/api/auth/logout`, {
+      const bearerLogout = await fetch(`${base}/api/auth/logout`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshBody.refresh_token }),
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${refreshBody.access_token}`,
+        },
+        body: JSON.stringify({}),
       });
-      assert.equal(logoutRes.status, 200);
+      assert.equal(bearerLogout.status, 200);
 
       const afterLogoutRefresh = await fetch(`${base}/api/auth/refresh`, {
         method: 'POST',
@@ -311,9 +384,68 @@ describe('DEMO-2: Auth endpoints (7 flows, SOLID D, rotation, no password_hash)'
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('maps concurrent phone unique collision to 409 without retrying pairing_code', async () => {
+    let createCalls = 0;
+    const service = createAuthService({
+      repo: {
+        async findByPhone() {
+          return null;
+        },
+        async createElder() {
+          createCalls += 1;
+          const err = new Error('duplicate key');
+          err.code = '23505';
+          err.constraint = 'elder_user_phone_key';
+          throw err;
+        },
+      },
+      sms: { async send() {} },
+      hasher: { hash: async () => 'hashed', compare: async () => false },
+      tokens: createJwtTokenProvider({
+        accessSecret: 'secret-1234567890123456',
+        refreshSecret: 'refresh-1234567890123456',
+      }),
+      otpStore: { async assertRateLimit() {}, async create() {} },
+      refreshStore: { async save() {} },
+      withTransaction: async (fn) => fn({}),
+    });
+
+    await assert.rejects(
+      () =>
+        service.register({
+          name: 'Race Elder',
+          phone: '+201001234567',
+          password: 'Password@123',
+          role: 'elder',
+        }),
+      (err) => err.status === 409 && err.code === 'PHONE_ALREADY_REGISTERED'
+    );
+    assert.equal(createCalls, 1);
+  });
+
+  it('enforces OTP brute-force limit (5 wrong attempts) and atomic refresh getdel', async () => {
+    const fakeRedis = createFakeRedisClient();
+    const otpStore = createRedisOtpStore(fakeRedis, { maxAttempts: 5 });
+    const refreshStore = createRedisRefreshStore(fakeRedis);
+
+    const code = await otpStore.create('+201001234567', 'register');
+    for (let i = 0; i < 5; i += 1) {
+      const ok = await otpStore.verify('+201001234567', '000000', 'register');
+      assert.equal(ok, false);
+    }
+    assert.equal(await otpStore.verify('+201001234567', code, 'register'), false);
+
+    await refreshStore.save('hash-1', { user_id: 'u1', role: 'elder' });
+    const [first, second] = await Promise.all([
+      refreshStore.consume('hash-1'),
+      refreshStore.consume('hash-1'),
+    ]);
+    assert.equal(Boolean(first) !== Boolean(second), true);
+  });
 });
 
-describe('DEMO-2: Family linking atomic approval & rollback', () => {
+describe('DEMO-2: Family linking atomic approval, rollback, slot reuse & Arabic codes', () => {
   it('commits link + emergency contact in one transaction and emits after COMMIT', async () => {
     const timeline = [];
     const fakePool = {
@@ -453,10 +585,80 @@ describe('DEMO-2: Family linking atomic approval & rollback', () => {
       'RELEASE',
     ]);
   });
+
+  it('reuses lowest freed priority slot (1,3 -> 2), accepts Arabic pairing codes, and requires caregiver_id on elder permission update', async () => {
+    let insertedPriority = null;
+    const fakeClient = {
+      async query(sql, params) {
+        if (sql.includes('WHERE user_id = $1 AND caregiver_id = $2')) {
+          return { rows: [] };
+        }
+        if (sql.includes('SELECT priority_order')) {
+          return { rows: [{ priority_order: 1 }, { priority_order: 3 }] };
+        }
+        if (sql.includes('INSERT INTO emergency_contact')) {
+          insertedPriority = params[2];
+          return { rows: [{ contact_id: 'c-new', priority_order: insertedPriority }] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const contact = await ensureEmergencyContact(fakeClient, {
+      elderId: crypto.randomUUID(),
+      caregiverId: crypto.randomUUID(),
+      name: 'Mona',
+      relation: 'Daughter',
+      phone: '+201000000004',
+    });
+    assert.equal(contact.priority_order, 2);
+
+    let lookedUpCode = null;
+    const elderId = crypto.randomUUID();
+    const caregiverId = crypto.randomUUID();
+    const service = createFamilyService({
+      repo: {
+        async findElderByPairingCode(code) {
+          lookedUpCode = code;
+          return { user_id: elderId, name: 'Nadia' };
+        },
+        async findExistingLink() {
+          return null;
+        },
+        async createPendingLink() {
+          return {
+            link_id: crypto.randomUUID(),
+            user_id: elderId,
+            caregiver_id: caregiverId,
+            consent_status: 'pending',
+            requested_at: new Date().toISOString(),
+          };
+        },
+      },
+      socket: { toElder() {} },
+      withTransaction: async (fn) => fn({}),
+    });
+
+    await service.createLinkRequest({
+      caregiverId,
+      elderCodeOrPhone: '٤٨٢٩١٠',
+      relation: 'Daughter',
+    });
+    assert.equal(lookedUpCode, '482910');
+
+    await assert.rejects(
+      () =>
+        service.updatePermissions({
+          actor: { user_id: elderId, role: 'elder' },
+          permissions: { share_location: false },
+        }),
+      (err) => err.status === 400 && err.code === 'INVALID_REQUEST'
+    );
+  });
 });
 
-describe('DEMO-2: Consent RBAC & Admin block (403)', () => {
-  it('blocks admin on medical card/private hospitals and enforces family link consent', async () => {
+describe('DEMO-2: Consent RBAC, Admin block (403) & UUID validation (400)', () => {
+  it('blocks admin, enforces family link consent, and rejects bad UUIDs with 400', async () => {
     const secret = 'rbac-test-secret-123456';
     const elderId = crypto.randomUUID();
     const linkedCaregiverId = crypto.randomUUID();
@@ -512,6 +714,11 @@ describe('DEMO-2: Consent RBAC & Admin block (403)', () => {
       await new Promise((resolve) => server.once('listening', resolve));
       const base = `http://127.0.0.1:${server.address().port}`;
 
+      const badUuidRes = await fetch(`${base}/api/elders/not-a-uuid/medical-card`, {
+        headers: { Authorization: `Bearer ${sign(linkedCaregiverId, 'family')}` },
+      });
+      assert.equal(badUuidRes.status, 400);
+
       const adminRes = await fetch(`${base}/api/elders/${elderId}/medical-card`, {
         headers: { Authorization: `Bearer ${sign(adminId, 'admin')}` },
       });
@@ -547,10 +754,11 @@ describe('DEMO-2: Consent RBAC & Admin block (403)', () => {
   });
 });
 
-describe('DEMO-2: 24h Idempotency middleware (replay, 422, 409)', () => {
-  it('replays same body, returns 422 on different body, and returns 409 while in-flight', async () => {
+describe('DEMO-2: 24h Idempotency middleware (2xx-only caching, replay, 422, 409)', () => {
+  it('caches 2xx only (clears 4xx lock), replays same body, returns 422 & 409', async () => {
     const store = createInMemoryIdemStore();
     let executions = 0;
+    let shouldFailAuth = true;
     let releaseSlowRequest;
 
     const app = express();
@@ -566,7 +774,15 @@ describe('DEMO-2: 24h Idempotency middleware (replay, 422, 409)', () => {
       res.status(201).json({ count: executions, code: req.body.pairing_code });
     });
 
-    app.post('/api/slow', async (req, res) => {
+    app.post('/api/flaky-auth', (_req, res) => {
+      if (shouldFailAuth) {
+        shouldFailAuth = false;
+        return res.status(401).json({ error: { code: 'UNAUTHORIZED' } });
+      }
+      return res.status(201).json({ ok: true });
+    });
+
+    app.post('/api/slow', async (_req, res) => {
       await new Promise((resolve) => {
         releaseSlowRequest = resolve;
       });
@@ -579,6 +795,20 @@ describe('DEMO-2: 24h Idempotency middleware (replay, 422, 409)', () => {
     try {
       await new Promise((resolve) => server.once('listening', resolve));
       const base = `http://127.0.0.1:${server.address().port}`;
+
+      const first401 = await fetch(`${base}/api/flaky-auth`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'auth-retry-key' },
+        body: JSON.stringify({ x: 1 }),
+      });
+      assert.equal(first401.status, 401);
+
+      const retryAfterRefresh = await fetch(`${base}/api/flaky-auth`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'auth-retry-key' },
+        body: JSON.stringify({ x: 1 }),
+      });
+      assert.equal(retryAfterRefresh.status, 201);
 
       const first = await fetch(`${base}/api/family/link-request`, {
         method: 'POST',
@@ -645,7 +875,7 @@ describe('DEMO-2: 24h Idempotency middleware (replay, 422, 409)', () => {
   });
 });
 
-describe('DEMO-2: Socket.io gateway, events & SMS provider', () => {
+describe('DEMO-2: Socket.io gateway + Express HTTP polling coexistence & SMS provider', () => {
   it('exports exact 15 Flutter event names without safe_arrival and enforces them on emit', () => {
     const names = Object.values(EVENTS);
     assert.equal(names.length, 15);
@@ -658,16 +888,21 @@ describe('DEMO-2: Socket.io gateway, events & SMS provider', () => {
     assert.equal(resolveUserRoom({ user_id: 'a1', role: 'admin' }), null);
   });
 
-  it('rejects bad JWT on Socket.io handshake and emits connection_ack on valid JWT', async () => {
+  it('serves both Express /health and Socket.io polling cleanly on one HTTP server', async () => {
     const secret = 'socket-test-secret-123456';
-    const httpServer = http.createServer();
+    let activeApp = null;
+    const httpServer = http.createServer((req, res) => activeApp(req, res));
     const gateway = createSocketGateway(httpServer, {
       verifyToken: (token) => verifyAccessToken(token, secret),
     });
+    activeApp = createApp({ socket: gateway });
 
     try {
       await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
       const base = `http://127.0.0.1:${httpServer.address().port}`;
+
+      const healthRes = await fetch(`${base}/health`);
+      assert.equal(healthRes.status, 200);
 
       const openBad = await fetch(`${base}/socket.io/?EIO=4&transport=polling`);
       const openBadBody = await openBad.text();
@@ -716,7 +951,7 @@ describe('DEMO-2: Socket.io gateway, events & SMS provider', () => {
     assert.throws(() => createSmsProvider('unknown'), /Unsupported SMS provider/);
   });
 
-  it('mounts family routes with auth and idempotency wired cleanly', async () => {
+  it('mounts family routes with auth, idempotency, and UUID query validation', async () => {
     const secret = 'family-route-secret-123456';
     const elderId = crypto.randomUUID();
     const caregiverId = crypto.randomUUID();
@@ -729,6 +964,9 @@ describe('DEMO-2: Socket.io gateway, events & SMS provider', () => {
         service: {
           async listElders() {
             return { elders: [{ elder_id: elderId, name: 'Nadia' }] };
+          },
+          async getPermissions() {
+            return { elder_id: elderId, share_meds: true };
           },
         },
         authMiddleware: createRequireAuth({
@@ -752,6 +990,11 @@ describe('DEMO-2: Socket.io gateway, events & SMS provider', () => {
       assert.equal(authRes.status, 200);
       const data = await authRes.json();
       assert.equal(data.elders[0].elder_id, elderId);
+
+      const badUuidPerm = await fetch(`${base}/api/family/permissions?elder_id=123`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(badUuidPerm.status, 400);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

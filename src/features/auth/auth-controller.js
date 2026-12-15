@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AppError } from '../../middleware/error-handler.js';
+import { validate } from '../../utils/validate.js';
 
 const registerSchema = z
   .object({
@@ -52,17 +52,6 @@ const resetPasswordSchema = z
     message: 'code or reset_token is required',
     path: ['code'],
   });
-
-function validate(schema, payload) {
-  const parsed = schema.safeParse(payload);
-  if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((i) => `${i.path.join('.') || 'body'}: ${i.message}`)
-      .join('; ');
-    throw new AppError(400, 'VALIDATION_ERROR', 'البيانات المدخلة غير صالحة', details);
-  }
-  return parsed.data;
-}
 
 export function createAuthController(service) {
   return {

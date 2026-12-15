@@ -114,6 +114,8 @@ describe('DEMO-1: Startup env validation (src/config/env.js)', () => {
     const env = parseEnv({
       DATABASE_URL: 'postgresql://rafiq:pass@localhost:5432/rafiq_demo',
       REDIS_URL: 'redis://localhost:6379',
+      JWT_SECRET: 'test-access-secret-123456',
+      JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
     });
 
     assert.equal(env.NODE_ENV, 'development');
@@ -121,14 +123,34 @@ describe('DEMO-1: Startup env validation (src/config/env.js)', () => {
     assert.equal(env.PORT, 3000);
   });
 
-  it('throws on missing or invalid DATABASE_URL / REDIS_URL', () => {
+  it('throws on missing or invalid DATABASE_URL, REDIS_URL, or JWT secrets', () => {
     assert.throws(
-      () => parseEnv({ DATABASE_URL: 'http://wrong', REDIS_URL: 'redis://localhost:6379' }),
+      () =>
+        parseEnv({
+          DATABASE_URL: 'http://wrong',
+          REDIS_URL: 'redis://localhost:6379',
+          JWT_SECRET: 'test-access-secret-123456',
+          JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
+        }),
       /Invalid environment configuration/
     );
     assert.throws(
-      () => parseEnv({ DATABASE_URL: 'postgresql://localhost/db', REDIS_URL: '' }),
+      () =>
+        parseEnv({
+          DATABASE_URL: 'postgresql://localhost/db',
+          REDIS_URL: '',
+          JWT_SECRET: 'test-access-secret-123456',
+          JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
+        }),
       /Invalid environment configuration/
+    );
+    assert.throws(
+      () =>
+        parseEnv({
+          DATABASE_URL: 'postgresql://localhost/db',
+          REDIS_URL: 'redis://localhost:6379',
+        }),
+      /JWT_SECRET/
     );
   });
 });
