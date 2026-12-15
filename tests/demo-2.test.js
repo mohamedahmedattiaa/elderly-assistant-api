@@ -941,7 +941,9 @@ describe('DEMO-2: Socket.io gateway + Express HTTP polling coexistence & SMS pro
       );
     } finally {
       await gateway.close();
-      await new Promise((resolve) => httpServer.close(resolve));
+      if (httpServer.listening) {
+        await new Promise((resolve) => httpServer.close(resolve));
+      }
     }
   });
 

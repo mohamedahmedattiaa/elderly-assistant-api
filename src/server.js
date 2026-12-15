@@ -30,9 +30,11 @@ async function shutdown(signal) {
   try {
     await socket.close();
 
-    await new Promise((resolve, reject) => {
-      httpServer.close((err) => (err ? reject(err) : resolve()));
-    });
+    if (httpServer.listening) {
+      await new Promise((resolve, reject) => {
+        httpServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
 
     await pool.end();
 
