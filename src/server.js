@@ -3,22 +3,59 @@ import http from 'node:http';
 import { parseEnv } from './config/env.js';
 import { createApp } from './app.js';
 import { pool } from './infra/db.js';
-import { redis } from './infra/redis.js';
+import { connectRedis, createRedisClient, redis } from './infra/redis.js';
+import { createSosQueue, createSosWorker } from './infra/jobs/sos-queue.js';
 import { createSocketGateway } from './infra/socket.js';
+import { createDefaultEmergencyService } from './features/emergency-sos/emergency-routes.js';
 import { verifyAccessToken } from './middleware/auth.js';
 
 const env = parseEnv();
+
+const pubClient = createRedisClient(env.REDIS_URL);
+const subClient = createRedisClient(env.REDIS_URL);
+await Promise.all([connectRedis(pubClient), connectRedis(subClient)]);
+
+const sosQueue = createSosQueue({
+  redisUrl: env.REDIS_URL,
+  defaultDelayMs: env.SOS_ESCALATION_DELAY_MS,
+});
 
 let activeApp = null;
 const httpServer = http.createServer((req, res) => activeApp(req, res));
 const socket = createSocketGateway(httpServer, {
   verifyToken: (token) => verifyAccessToken(token, env.JWT_SECRET),
+  pubClient,
+  subClient,
 });
-activeApp = createApp({ socket });
+
+activeApp = createApp({ socket, sosQueue });
+
+let inlineWorker = null;
+if (env.SOS_INLINE_WORKER) {
+  const emergencyService = createDefaultEmergencyService({
+    socket,
+    sosQueue,
+    escalationDelayMs: env.SOS_ESCALATION_DELAY_MS,
+  });
+  inlineWorker = createSosWorker({
+    redisUrl: env.REDIS_URL,
+    processor: (job) => emergencyService.processEscalationStep(job.data),
+  });
+  await emergencyService.recoverOverdueEscalations();
+  console.log('[server] inline BullMQ SOS worker enabled');
+}
 
 httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`[server] elderly-assistant-api listening on http://${env.HOST}:${env.PORT}`);
 });
+
+async function closeRedis(client) {
+  if (client.status !== 'wait' && client.status !== 'end') {
+    await client.quit();
+  } else {
+    client.disconnect();
+  }
+}
 
 let shuttingDown = false;
 
@@ -28,6 +65,10 @@ async function shutdown(signal) {
   console.log(`[server] received ${signal}, shutting down cleanly...`);
 
   try {
+    if (inlineWorker) {
+      await inlineWorker.close();
+    }
+
     await socket.close();
 
     if (httpServer.listening) {
@@ -36,13 +77,9 @@ async function shutdown(signal) {
       });
     }
 
+    await sosQueue.close();
     await pool.end();
-
-    if (redis.status !== 'wait' && redis.status !== 'end') {
-      await redis.quit();
-    } else {
-      redis.disconnect();
-    }
+    await Promise.allSettled([closeRedis(pubClient), closeRedis(subClient), closeRedis(redis)]);
 
     process.exit(0);
   } catch (err) {
