@@ -16,6 +16,11 @@ export const envSchema = z.object({
     .refine((val) => val.startsWith('redis://') || val.startsWith('rediss://'), {
       message: 'REDIS_URL must start with redis:// or rediss://',
     }),
+  JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
+  JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters'),
+  JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
+  JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
+  SMS_PROVIDER: z.enum(['dev', 'twilio']).default('dev'),
 });
 
 export function parseEnv(source = process.env) {
