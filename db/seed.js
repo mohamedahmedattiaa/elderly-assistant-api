@@ -101,8 +101,11 @@ export async function seedDatabase(dbPool = pool) {
       await client.query(
         `INSERT INTO emergency_contact (
           user_id, caregiver_id, priority_order, name, relation, phone, is_emergency_contact
-        ) VALUES ($1, $2, $3, $4, $5, $6, true)
-        ON CONFLICT (user_id, priority_order) DO NOTHING`,
+        )
+        SELECT $1::uuid, $2::uuid, $3::int, $4::varchar, $5::varchar, $6::varchar, true
+        WHERE NOT EXISTS (
+          SELECT 1 FROM emergency_contact WHERE user_id = $1::uuid AND priority_order = $3::int
+        )`,
         [SEED_IDS.elderNadia, cg.id, cg.priority, cg.name, cg.relation, cg.phone]
       );
     }
