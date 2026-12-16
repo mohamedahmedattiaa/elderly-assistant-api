@@ -1,8 +1,10 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+
 import { normalizePhoneMiddleware } from './middleware/normalize-phone.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+
 import { createAuthRouter } from './features/auth/auth-routes.js';
 import { createFamilyRouter } from './features/family/family-routes.js';
 import {
@@ -13,6 +15,16 @@ import {
 import { createNoopSosQueue, DEFAULT_ESCALATION_DELAY_MS } from './infra/jobs/sos-queue.js';
 import { createNoopSocketGateway } from './infra/socket.js';
 
+import { createRemindersRouter } from './features/reminders/reminders-routes.js';
+import { createAppointmentsRouter } from './routes/appointments.js';
+import { createCheckinsRouter } from './routes/checkins.js';
+import { createHospitalsRouter } from './routes/hospitals.js';
+
+import { createEldersRouter } from './routes/elders.js';
+import locationsRouter from './routes/locations.js';
+import notificationsRouter from './routes/notifications.js';
+import wayHomeRouter from './routes/way-home.js';
+
 export function createApp({
   socket = createNoopSocketGateway(),
   sosQueue = createNoopSosQueue(),
@@ -22,13 +34,28 @@ export function createApp({
   familyRouter = createFamilyRouter({ socket }),
   emergencyRouter = createEmergencyRouter({ service: emergencyService }),
   emergencyContactsRouter = createEmergencyContactsRouter({ service: emergencyService }),
+  remindersRouter = createRemindersRouter({ socket }),
+  appointmentsRouter = createAppointmentsRouter({ socket }),
+  checkinsRouter = createCheckinsRouter({ socket }),
+  hospitalsRouter = createHospitalsRouter({ socket }),
+  eldersRouter = createEldersRouter(),
 } = {}) {
   const app = express();
 
   app.use(helmet());
   app.use(cors());
   app.use(express.json());
-  app.use(normalizePhoneMiddleware());
+
+  // Normalize phone numbers except hospital routes.
+  const normalizePhone = normalizePhoneMiddleware();
+
+  app.use((req, res, next) => {
+    if (/^\/api\/hospitals(\/|$)/.test(req.path)) {
+      return next();
+    }
+
+    return normalizePhone(req, res, next);
+  });
 
   app.get('/health', (_req, res) => {
     res.status(200).json({
@@ -38,10 +65,21 @@ export function createApp({
     });
   });
 
+  // Demo 2
   app.use('/api/auth', authRouter);
   app.use('/api/family', familyRouter);
   app.use('/api/emergency', emergencyRouter);
   app.use('/api/elders', emergencyContactsRouter);
+
+  // Demo 3
+  app.use('/api/reminders', remindersRouter);
+  app.use('/api/appointments', appointmentsRouter);
+  app.use('/api/checkins', checkinsRouter);
+  app.use('/api/hospitals', hospitalsRouter);
+  app.use('/api/elders', eldersRouter);
+  app.use('/api/locations', locationsRouter);
+  app.use('/api/notifications', notificationsRouter);
+  app.use('/api/way-home', wayHomeRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
