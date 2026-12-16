@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import * as repo from './emergency-repository.js';
-import { createEmergencyService, createRedisSosStateStore } from './emergency-service.js';
+import { createEmergencyService } from './emergency-service.js';
 import { createEmergencyController } from './emergency-controller.js';
 import { withTransaction } from '../../infra/db.js';
 import { createNoopSosQueue, DEFAULT_ESCALATION_DELAY_MS } from '../../infra/jobs/sos-queue.js';
 import { createNoopSocketGateway } from '../../infra/socket.js';
+import { createRedisSosStateStore } from '../../infra/sos-state-store.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { blockAdmin, requireConsent, requireRole } from '../../middleware/rbac.js';
 import { idempotency } from '../../middleware/idempotency.js';
@@ -13,7 +14,7 @@ export function createDefaultEmergencyService({
   socket = createNoopSocketGateway(),
   sosQueue = createNoopSosQueue(),
   sosStateStore = createRedisSosStateStore(),
-  escalationDelayMs = Number(process.env.SOS_ESCALATION_DELAY_MS || DEFAULT_ESCALATION_DELAY_MS),
+  escalationDelayMs = DEFAULT_ESCALATION_DELAY_MS,
 } = {}) {
   return createEmergencyService({
     repo,
@@ -80,6 +81,7 @@ export function createEmergencyContactsRouter({
   sosQueue = createNoopSosQueue(),
   authMiddleware = requireAuth,
   consentMiddleware = requireConsent,
+  idempotencyMiddleware = idempotency,
 } = {}) {
   const emergencyService = service || createDefaultEmergencyService({ socket, sosQueue });
   const controller = createEmergencyController(emergencyService);
@@ -98,6 +100,7 @@ export function createEmergencyContactsRouter({
     authMiddleware,
     blockAdmin,
     consentMiddleware('share_sos'),
+    idempotencyMiddleware,
     controller.addContact
   );
 

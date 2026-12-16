@@ -11,13 +11,11 @@ import { EVENTS } from '../src/infra/events.js';
 import { verifyAccessToken } from '../src/infra/jwt.js';
 import { escalationJobId, parseRedisConnection } from '../src/infra/jobs/sos-queue.js';
 import { createRedisSocketEmitter } from '../src/infra/socket.js';
+import { createNoopSosStateStore } from '../src/infra/sos-state-store.js';
 import { createRequireAuth } from '../src/middleware/auth.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
 import { createRequireConsent } from '../src/middleware/rbac.js';
-import {
-  createEmergencyService,
-  createNoopSosStateStore,
-} from '../src/features/emergency-sos/emergency-service.js';
+import { createEmergencyService } from '../src/features/emergency-sos/emergency-service.js';
 import {
   createEmergencyContactsRouter,
   createEmergencyRouter,
@@ -87,6 +85,7 @@ function createSosTestHarness({
   approvedCaregivers,
   delayMs = 12_000,
   rejectDeleteWithFk = false,
+  rejectAddWithFk = false,
 } = {}) {
   const elderId = crypto.randomUUID();
   const cgFatimaId = crypto.randomUUID();
@@ -290,6 +289,7 @@ function createSosTestHarness({
             user_id: e.user_id,
             triggered_at: e.triggered_at,
             last_step: last?.priority_step ?? null,
+            last_action_status: last?.status ?? null,
             last_attempted_at: last?.attempted_at ?? null,
           };
         });
@@ -313,6 +313,11 @@ function createSosTestHarness({
       _client,
       { elderId: id, caregiverId, priorityOrder, name, relation, phone, isEmergencyContact }
     ) {
+      if (rejectAddWithFk) {
+        const err = new Error('foreign key violation on caregiver_id');
+        err.code = '23503';
+        throw err;
+      }
       const created = {
         contact_id: crypto.randomUUID(),
         user_id: id,
@@ -396,6 +401,7 @@ function createSosTestHarness({
       sosQueue,
       authMiddleware,
       consentMiddleware,
+      idempotencyMiddleware,
     }),
   });
 
@@ -409,6 +415,7 @@ function createSosTestHarness({
     socket,
     sosQueue,
     sosStateStore,
+    approvedSet,
     events,
     actions,
     notifications,
@@ -442,11 +449,11 @@ describe('DEMO-4: BullMQ helpers, Socket emitter guard, env & migration 002', ()
     assert.equal(id, 'sos-evt-123-step-2');
     assert.equal(id.includes(':'), false);
 
-    const conn = parseRedisConnection('rediss://alice:s3cr3t@redis.example.com:6380/2');
+    const conn = parseRedisConnection('rediss://user%2B1:p%40ss%23word@redis.example.com:6380/2');
     assert.equal(conn.host, 'redis.example.com');
     assert.equal(conn.port, 6380);
-    assert.equal(conn.username, 'alice');
-    assert.equal(conn.password, 's3cr3t');
+    assert.equal(conn.username, 'user+1');
+    assert.equal(conn.password, 'p@ss#word');
     assert.equal(conn.db, 2);
     assert.deepEqual(conn.tls, {});
     assert.equal(conn.maxRetriesPerRequest, null);
@@ -972,6 +979,327 @@ describe('DEMO-4: Emergency contacts CRUD, 409 last-contact guard & priority reo
           contactId: fatima.contact_id,
         }),
       (err) => err.status === 409 && err.code === 'CONTACT_HAS_SOS_HISTORY'
+    );
+  });
+});
+
+describe('DEMO-4: Review hardening (recovery, Redis resilience, consent, duplicates & consistency)', () => {
+  it('skips already-exhausted events during recoverOverdueEscalations (Redis cache + DB no_answer/0-contacts)', async () => {
+    const harness = createSosTestHarness({ delayMs: 12_000 });
+    const [fatima] = harness.getContacts();
+
+    // Case A: Redis marks all_contacts_exhausted = true
+    const cachedExhaustedEvent = await harness.repo.createEmergencyEvent(null, {
+      userId: harness.ids.elderId,
+      triggerSource: 'button',
+      triggeredAt: new Date(Date.now() - 30_000).toISOString(),
+    });
+    await harness.sosStateStore.save(cachedExhaustedEvent.event_id, {
+      event_id: cachedExhaustedEvent.event_id,
+      all_contacts_exhausted: true,
+    });
+
+    // Case B: Redis cache missing, but DB has no_answer at highest priority contact (slot 3)
+    const dbExhaustedEvent = await harness.repo.createEmergencyEvent(null, {
+      userId: harness.ids.elderId,
+      triggerSource: 'voice',
+      triggeredAt: new Date(Date.now() - 40_000).toISOString(),
+    });
+    const mona = harness.getContacts()[2];
+    await harness.repo.insertEmergencyAction(null, {
+      eventId: dbExhaustedEvent.event_id,
+      contactId: mona.contact_id,
+      priorityStep: 3,
+      actionType: 'socket',
+      status: 'no_answer',
+    });
+
+    // Case C: Still pending answer at priority 1 -> SHOULD recover
+    const recoverableEvent = await harness.repo.createEmergencyEvent(null, {
+      userId: harness.ids.elderId,
+      triggerSource: 'button',
+      triggeredAt: new Date(Date.now() - 25_000).toISOString(),
+    });
+    await harness.repo.insertEmergencyAction(null, {
+      eventId: recoverableEvent.event_id,
+      contactId: fatima.contact_id,
+      priorityStep: 1,
+      actionType: 'socket',
+      status: 'sent',
+    });
+
+    const recovered = await harness.service.recoverOverdueEscalations();
+    assert.equal(recovered, 1);
+    assert.equal(harness.sosQueue.scheduled.length, 1);
+    assert.equal(harness.sosQueue.scheduled[0].eventId, recoverableEvent.event_id);
+  });
+
+  it('commits acknowledgement and emits Socket.io even if Redis cancelEscalations or scheduleEscalation fails', async () => {
+    const harness = createSosTestHarness();
+    harness.sosQueue.scheduleEscalation = async () => {
+      throw new Error('Redis temporary timeout');
+    };
+    harness.sosQueue.cancelEscalations = async () => {
+      throw new Error('Redis temporary timeout');
+    };
+
+    const created = await harness.service.triggerSos({
+      elderId: harness.ids.elderId,
+      source: 'button',
+    });
+    assert.equal(created.status, 'active');
+    assert.ok(harness.socket.emitted.some((e) => e.event === EVENTS.ALERT_TRIGGERED));
+
+    const ackResult = await harness.service.updateStatus({
+      eventId: created.event_id,
+      actor: { user_id: harness.ids.cgFatimaId, role: 'family' },
+      status: 'acknowledged',
+    });
+    assert.equal(ackResult.status, 'acknowledged');
+    assert.equal(ackResult.escalation_halted, false);
+    assert.ok(harness.socket.emitted.some((e) => e.event === EVENTS.EMERGENCY_ACKNOWLEDGED));
+  });
+
+  it('deduplicates POST /api/emergency/trigger when an SOS is already acknowledged and keeps getActive/getById consistent', async () => {
+    const harness = createSosTestHarness();
+    const server = harness.app.listen(0, '127.0.0.1');
+
+    try {
+      await new Promise((resolve) => server.once('listening', resolve));
+      const base = `http://127.0.0.1:${server.address().port}`;
+
+      const t1 = await fetch(`${base}/api/emergency/trigger`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({ lat: 31.1, lng: 29.7 }),
+      });
+      const { event_id: eventId } = await t1.json();
+
+      await fetch(`${base}/api/emergency/${eventId}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.fatima}`,
+        },
+        body: JSON.stringify({
+          status: 'acknowledged',
+          responder_lat: 31.12,
+          responder_lng: 29.75,
+        }),
+      });
+
+      // Triggering again while acknowledged returns 200 already_active without creating a 2nd event
+      const t2 = await fetch(`${base}/api/emergency/trigger`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({ source: 'button' }),
+      });
+      assert.equal(t2.status, 200);
+      const t2Body = await t2.json();
+      assert.equal(t2Body.already_active, true);
+      assert.equal(t2Body.event_id, eventId);
+      assert.equal(t2Body.status, 'acknowledged');
+      assert.equal(t2Body.responded_by_name, 'Fatima Saeed');
+      assert.equal(t2Body.active_priority_order, null);
+      assert.equal(harness.events.size, 1);
+
+      // Compare GET /active and GET /:eventId shapes for acknowledged event
+      const [activeRes, byIdRes] = await Promise.all([
+        fetch(`${base}/api/emergency/active`, {
+          headers: { Authorization: `Bearer ${harness.tokens.elder}` },
+        }),
+        fetch(`${base}/api/emergency/${eventId}`, {
+          headers: { Authorization: `Bearer ${harness.tokens.elder}` },
+        }),
+      ]);
+      const activeJson = await activeRes.json();
+      const byIdJson = await byIdRes.json();
+      assert.equal(activeJson.event.active_priority_order, null);
+      assert.equal(byIdJson.event.active_priority_order, null);
+      assert.equal(activeJson.event.responder_lat, 31.12);
+      assert.equal(byIdJson.event.responder_lat, 31.12);
+      assert.equal(activeJson.event.responder_lng, 29.75);
+      assert.equal(byIdJson.event.responder_lng, 29.75);
+
+      // Also verify exhausted consistency when Redis state cache is cleared
+      await fetch(`${base}/api/emergency/${eventId}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({ status: 'resolved' }),
+      });
+      harness.setContacts([harness.getContacts()[0]]);
+      const trigExhaust = await harness.service.triggerSos({ elderId: harness.ids.elderId });
+      await harness.service.processEscalationStep(harness.sosQueue.scheduled[1]);
+      await harness.sosStateStore.clear(trigExhaust.event_id);
+      const coldActive = await harness.service.getActive({
+        actor: { user_id: harness.ids.elderId, role: 'elder' },
+      });
+      const coldById = await harness.service.getById({
+        eventId: trigExhaust.event_id,
+        actor: { user_id: harness.ids.elderId, role: 'elder' },
+      });
+      assert.equal(coldActive.event.active_priority_order, null);
+      assert.equal(coldById.event.active_priority_order, null);
+      assert.equal(coldActive.event.all_contacts_exhausted, true);
+      assert.equal(coldById.event.all_contacts_exhausted, true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('ignores stale exhausted=true job payload if a new higher-priority contact was added in DB', async () => {
+    const harness = createSosTestHarness();
+    const [fatima] = harness.getContacts();
+    harness.setContacts([fatima]); // Initially only Priority 1
+
+    const created = await harness.service.triggerSos({ elderId: harness.ids.elderId });
+    assert.equal(harness.sosQueue.scheduled[0].exhausted, true);
+
+    // Caregiver adds Priority 2 Tarek during the 12s window
+    await harness.service.addContact({
+      elderId: harness.ids.elderId,
+      name: 'Tarek Saeed',
+      relation: 'Son',
+      phone: '+201000000003',
+      caregiverId: harness.ids.cgTarekId,
+    });
+
+    const stepResult = await harness.service.processEscalationStep(harness.sosQueue.scheduled[0]);
+    assert.equal(stepResult.event_id, created.event_id);
+    assert.equal(stepResult.exhausted, false);
+    assert.equal(stepResult.to_priority, 2);
+    assert.ok(
+      harness.socket.emitted.some(
+        (e) => e.event === EVENTS.EMERGENCY_ESCALATED && e.payload.to_priority === 2
+      )
+    );
+  });
+
+  it('does not emit SOS alerts or store caregiver_id notifications for caregivers without share_sos consent', async () => {
+    const harness = createSosTestHarness();
+    // Revoke Tarek's share_sos consent, keeping Fatima & Mona approved
+    harness.approvedSet.delete(harness.ids.cgTarekId);
+
+    const created = await harness.service.triggerSos({ elderId: harness.ids.elderId });
+    await harness.service.processEscalationStep(harness.sosQueue.scheduled[0]);
+
+    const tarekSockets = harness.socket.emitted.filter(
+      (e) => e.target === `caregiver:${harness.ids.cgTarekId}`
+    );
+    assert.equal(tarekSockets.length, 0);
+    assert.ok(
+      harness.socket.emitted.some(
+        (e) =>
+          e.event === EVENTS.EMERGENCY_ESCALATED &&
+          e.target === `caregiver:${harness.ids.cgFatimaId}`
+      )
+    );
+    assert.equal(harness.notifications[1].referenceId, created.event_id);
+    assert.equal(harness.notifications[1].caregiverId, null);
+  });
+
+  it('enforces duplicate guard, 404 caregiver FK mapping, and Idempotency-Key on POST emergency contacts', async () => {
+    const harness = createSosTestHarness();
+    const [fatima, tarek] = harness.getContacts();
+    harness.setContacts([fatima]); // Leave slots 2 and 3 open
+
+    const server = harness.app.listen(0, '127.0.0.1');
+    try {
+      await new Promise((resolve) => server.once('listening', resolve));
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const url = `${base}/api/elders/${harness.ids.elderId}/emergency-contacts`;
+
+      // Duplicate phone -> 409 DUPLICATE_EMERGENCY_CONTACT
+      const dupPhoneRes = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({
+          name: 'Duplicate Phone',
+          relation: 'Sister',
+          phone: '01000000002',
+        }),
+      });
+      assert.equal(dupPhoneRes.status, 409);
+      assert.equal((await dupPhoneRes.json()).error.code, 'DUPLICATE_EMERGENCY_CONTACT');
+
+      // Duplicate caregiver_id -> 409 DUPLICATE_EMERGENCY_CONTACT
+      const dupCgRes = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({
+          name: 'Fatima Again',
+          relation: 'Daughter',
+          phone: '01099998888',
+          caregiver_id: harness.ids.cgFatimaId,
+        }),
+      });
+      assert.equal(dupCgRes.status, 409);
+      assert.equal((await dupCgRes.json()).error.code, 'DUPLICATE_EMERGENCY_CONTACT');
+
+      // Idempotency-Key prevents duplicate creation on retry
+      const payload = {
+        name: tarek.name,
+        relation: tarek.relation,
+        phone: '01000000003',
+        caregiver_id: tarek.caregiver_id,
+      };
+      const firstCreate = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+          'Idempotency-Key': 'add-contact-tarek-1',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(firstCreate.status, 201);
+
+      const replayCreate = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+          'Idempotency-Key': 'add-contact-tarek-1',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(replayCreate.status, 201);
+      assert.equal(replayCreate.headers.get('x-idempotency-replayed'), 'true');
+      assert.equal(harness.getContacts().length, 2);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // FK 23503 on non-existent caregiver_id -> 404 CAREGIVER_NOT_FOUND
+    const fkHarness = createSosTestHarness({ rejectAddWithFk: true });
+    const [onlyFatima] = fkHarness.getContacts();
+    fkHarness.setContacts([onlyFatima]);
+
+    await assert.rejects(
+      () =>
+        fkHarness.service.addContact({
+          elderId: fkHarness.ids.elderId,
+          name: 'Ghost Caregiver',
+          relation: 'Son',
+          phone: '+201011122233',
+          caregiverId: crypto.randomUUID(),
+        }),
+      (err) => err.status === 404 && err.code === 'CAREGIVER_NOT_FOUND'
     );
   });
 });

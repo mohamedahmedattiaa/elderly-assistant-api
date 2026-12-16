@@ -1,53 +1,32 @@
 import { EVENTS } from '../../infra/events.js';
-import { connectRedis, keys, redis } from '../../infra/redis.js';
 import { DEFAULT_ESCALATION_DELAY_MS } from '../../infra/jobs/sos-queue.js';
+import { createNoopSosStateStore } from '../../infra/sos-state-store.js';
 import { AppError } from '../../middleware/error-handler.js';
 
-const SOS_STATE_TTL_SECONDS = 86_400;
+function formatEventWithState(event, actions, cached) {
+  const lastAction = actions[actions.length - 1] || null;
+  const isActive = event.status === 'active';
+  const isExhausted = Boolean(
+    cached?.all_contacts_exhausted ??
+    (isActive && (actions.length === 0 || lastAction?.status === 'no_answer'))
+  );
 
-export function createRedisSosStateStore(client = redis, ttlSeconds = SOS_STATE_TTL_SECONDS) {
-  return {
-    async save(eventId, state) {
-      try {
-        await connectRedis(client);
-        await client.set(keys.sosState(eventId), JSON.stringify(state), 'EX', ttlSeconds);
-      } catch (err) {
-        console.error('[sos-state] failed to save state:', err);
-      }
-    },
-    async get(eventId) {
-      try {
-        await connectRedis(client);
-        const raw = await client.get(keys.sosState(eventId));
-        return raw ? JSON.parse(raw) : null;
-      } catch (err) {
-        console.error('[sos-state] failed to read state:', err);
-        return null;
-      }
-    },
-    async clear(eventId) {
-      try {
-        await connectRedis(client);
-        await client.del(keys.sosState(eventId));
-      } catch (err) {
-        console.error('[sos-state] failed to clear state:', err);
-      }
-    },
-  };
-}
+  let activePriorityOrder = null;
+  if (isActive && !isExhausted) {
+    if (cached && Object.hasOwn(cached, 'active_priority_order')) {
+      activePriorityOrder = cached.active_priority_order;
+    } else if (lastAction?.status === 'sent') {
+      activePriorityOrder = lastAction.priority_step;
+    }
+  }
 
-export function createNoopSosStateStore() {
-  const store = new Map();
   return {
-    async save(eventId, state) {
-      store.set(eventId, state);
-    },
-    async get(eventId) {
-      return store.get(eventId) || null;
-    },
-    async clear(eventId) {
-      store.delete(eventId);
-    },
+    ...event,
+    active_priority_order: activePriorityOrder,
+    all_contacts_exhausted: isExhausted,
+    responder_lat: cached?.responder_lat ?? null,
+    responder_lng: cached?.responder_lng ?? null,
+    actions,
   };
 }
 
@@ -109,13 +88,12 @@ export function createEmergencyService({
         }
 
         const existing = await repo.findActiveEventForElder(elderId, client);
-        if (existing && existing.status === 'active') {
+        if (existing) {
           const actions = await repo.listActionsForEvent(existing.event_id, client);
-          const lastAction = actions[actions.length - 1];
           return {
             alreadyActive: true,
             event: existing,
-            activePriority: lastAction?.priority_step ?? null,
+            actions,
           };
         }
 
@@ -136,6 +114,7 @@ export function createEmergencyService({
         const firstContact = contacts[0] || null;
         const nextContact = contacts[1] || null;
         const approvedCaregiverIds = await repo.findApprovedCaregiverIdsForSos(elderId, client);
+        const approvedSet = new Set(approvedCaregiverIds);
 
         if (firstContact) {
           await repo.insertEmergencyAction(client, {
@@ -147,7 +126,10 @@ export function createEmergencyService({
           });
           await repo.insertSosNotification(client, {
             userId: elderId,
-            caregiverId: firstContact.caregiver_id,
+            caregiverId:
+              firstContact.caregiver_id && approvedSet.has(firstContact.caregiver_id)
+                ? firstContact.caregiver_id
+                : null,
             content: `تنبيه طوارئ عاجل من ${elder.name}`,
             referenceId: event.event_id,
           });
@@ -164,16 +146,20 @@ export function createEmergencyService({
 
       if (txResult.alreadyActive) {
         const cached = await sosStateStore.get(txResult.event.event_id);
+        const formatted = formatEventWithState(txResult.event, txResult.actions, cached);
         return {
           already_active: true,
-          event_id: txResult.event.event_id,
-          status: txResult.event.status,
-          active_priority_order: cached?.active_priority_order ?? txResult.activePriority,
-          triggered_at: txResult.event.triggered_at,
+          event_id: formatted.event_id,
+          status: formatted.status,
+          active_priority_order: formatted.active_priority_order,
+          all_contacts_exhausted: formatted.all_contacts_exhausted,
+          responded_by_name: formatted.responded_by_name ?? null,
+          triggered_at: formatted.triggered_at,
         };
       }
 
       const { event, firstContact, nextContact, approvedCaregiverIds } = txResult;
+      const approvedSet = new Set(approvedCaregiverIds);
 
       if (!firstContact) {
         await sosStateStore.save(event.event_id, {
@@ -217,18 +203,22 @@ export function createEmergencyService({
 
       const alertPayload = buildAlertPayload(event, firstContact);
       socket.toElder(elderId, EVENTS.ALERT_TRIGGERED, alertPayload);
-      if (firstContact.caregiver_id) {
+      if (firstContact.caregiver_id && approvedSet.has(firstContact.caregiver_id)) {
         socket.toCaregiver(firstContact.caregiver_id, EVENTS.ALERT_TRIGGERED, alertPayload);
       }
 
-      await sosQueue.scheduleEscalation({
-        eventId: event.event_id,
-        userId: elderId,
-        fromPriority: firstContact.priority_order,
-        toPriority: nextContact ? nextContact.priority_order : null,
-        exhausted: !nextContact,
-        delayMs: escalationDelayMs,
-      });
+      try {
+        await sosQueue.scheduleEscalation({
+          eventId: event.event_id,
+          userId: elderId,
+          fromPriority: firstContact.priority_order,
+          toPriority: nextContact ? nextContact.priority_order : null,
+          exhausted: !nextContact,
+          delayMs: escalationDelayMs,
+        });
+      } catch (err) {
+        console.error('[emergency-sos] failed to schedule initial escalation:', err);
+      }
 
       return {
         already_active: false,
@@ -239,7 +229,7 @@ export function createEmergencyService({
       };
     },
 
-    async processEscalationStep({ eventId, fromPriority, toPriority = null, exhausted = false }) {
+    async processEscalationStep({ eventId, fromPriority }) {
       const txResult = await withTransaction(async (client) => {
         const event = await repo.lockEventById(client, eventId);
         if (!event || event.status !== 'active') {
@@ -255,10 +245,10 @@ export function createEmergencyService({
           event.user_id,
           client
         );
+        const approvedSet = new Set(approvedCaregiverIds);
 
-        const nextContact = exhausted
-          ? null
-          : contacts.find((c) => c.priority_order >= (toPriority ?? fromPriority + 1)) || null;
+        const minPriority = fromPriority ?? 0;
+        const nextContact = contacts.find((c) => c.priority_order > minPriority) || null;
 
         if (!nextContact) {
           return {
@@ -282,7 +272,10 @@ export function createEmergencyService({
 
         await repo.insertSosNotification(client, {
           userId: event.user_id,
-          caregiverId: nextContact.caregiver_id,
+          caregiverId:
+            nextContact.caregiver_id && approvedSet.has(nextContact.caregiver_id)
+              ? nextContact.caregiver_id
+              : null,
           content: `تم تصعيد تنبيه الطوارئ إلى الأولوية ${nextContact.priority_order}`,
           referenceId: eventId,
         });
@@ -302,6 +295,7 @@ export function createEmergencyService({
       }
 
       const { event, approvedCaregiverIds } = txResult;
+      const approvedSet = new Set(approvedCaregiverIds);
 
       if (txResult.exhausted) {
         const exhaustedAt = new Date().toISOString();
@@ -339,29 +333,37 @@ export function createEmergencyService({
       });
 
       const alertPayload = buildAlertPayload(event, nextContact);
-      if (nextContact.caregiver_id) {
+      if (nextContact.caregiver_id && approvedSet.has(nextContact.caregiver_id)) {
         socket.toCaregiver(nextContact.caregiver_id, EVENTS.ALERT_TRIGGERED, alertPayload);
       }
 
-      const recipients = [...approvedCaregiverIds, nextContact.caregiver_id];
-      broadcastToElderAndCaregivers(event.user_id, recipients, EVENTS.EMERGENCY_ESCALATED, {
-        event_id: eventId,
-        elder_id: event.user_id,
-        from_priority: fromPriority,
-        to_priority: nextContact.priority_order,
-        contact_id: nextContact.contact_id,
-        contact_name: nextContact.name,
-        escalated_at: escalatedAt,
-      });
+      broadcastToElderAndCaregivers(
+        event.user_id,
+        approvedCaregiverIds,
+        EVENTS.EMERGENCY_ESCALATED,
+        {
+          event_id: eventId,
+          elder_id: event.user_id,
+          from_priority: fromPriority,
+          to_priority: nextContact.priority_order,
+          contact_id: nextContact.contact_id,
+          contact_name: nextContact.name,
+          escalated_at: escalatedAt,
+        }
+      );
 
-      await sosQueue.scheduleEscalation({
-        eventId,
-        userId: event.user_id,
-        fromPriority: nextContact.priority_order,
-        toPriority: followingContact ? followingContact.priority_order : null,
-        exhausted: !followingContact,
-        delayMs: escalationDelayMs,
-      });
+      try {
+        await sosQueue.scheduleEscalation({
+          eventId,
+          userId: event.user_id,
+          fromPriority: nextContact.priority_order,
+          toPriority: followingContact ? followingContact.priority_order : null,
+          exhausted: !followingContact,
+          delayMs: escalationDelayMs,
+        });
+      } catch (err) {
+        console.error('[emergency-sos] failed to schedule next escalation:', err);
+      }
 
       return {
         skipped: false,
@@ -467,8 +469,14 @@ export function createEmergencyService({
 
       const { updated, approvedCaregiverIds } = txResult;
 
-      // Immediately halt all pending BullMQ escalation jobs
-      await sosQueue.cancelEscalations(eventId);
+      // Immediately halt all pending BullMQ escalation jobs without failing the committed DB transition
+      let escalationHalted = true;
+      try {
+        await sosQueue.cancelEscalations(eventId);
+      } catch (err) {
+        escalationHalted = false;
+        console.error('[emergency-sos] failed to cancel BullMQ escalations:', err);
+      }
 
       if (status === 'acknowledged') {
         await sosStateStore.save(eventId, {
@@ -522,7 +530,7 @@ export function createEmergencyService({
         );
       }
 
-      return { ...updated, escalation_halted: true };
+      return { ...updated, escalation_halted: escalationHalted };
     },
 
     async getActive({ actor, elderId = null }) {
@@ -552,18 +560,10 @@ export function createEmergencyService({
         repo.listActionsForEvent(event.event_id),
         sosStateStore.get(event.event_id),
       ]);
-      const lastAction = actions[actions.length - 1];
 
       return {
         active: true,
-        event: {
-          ...event,
-          active_priority_order: cached?.active_priority_order ?? lastAction?.priority_step ?? null,
-          all_contacts_exhausted: Boolean(cached?.all_contacts_exhausted),
-          responder_lat: cached?.responder_lat ?? null,
-          responder_lng: cached?.responder_lng ?? null,
-          actions,
-        },
+        event: formatEventWithState(event, actions, cached),
       };
     },
 
@@ -598,18 +598,9 @@ export function createEmergencyService({
         repo.listActionsForEvent(event.event_id),
         sosStateStore.get(event.event_id),
       ]);
-      const lastAction = actions[actions.length - 1];
 
       return {
-        event: {
-          ...event,
-          active_priority_order:
-            event.status === 'active'
-              ? (cached?.active_priority_order ?? lastAction?.priority_step ?? null)
-              : null,
-          all_contacts_exhausted: Boolean(cached?.all_contacts_exhausted),
-          actions,
-        },
+        event: formatEventWithState(event, actions, cached),
       };
     },
 
@@ -618,9 +609,19 @@ export function createEmergencyService({
       let recovered = 0;
 
       for (const row of activeRows) {
+        const cached = await sosStateStore.get(row.event_id);
+        if (cached?.all_contacts_exhausted) {
+          continue;
+        }
+
         const contacts = await repo.listActiveEmergencyContacts(row.user_id);
         const lastStep = Number(row.last_step || 0);
         const nextContact = contacts.find((c) => c.priority_order > lastStep) || null;
+
+        if (!nextContact && (lastStep === 0 || row.last_action_status === 'no_answer')) {
+          continue;
+        }
+
         const baseTs = new Date(row.last_attempted_at || row.triggered_at).getTime();
         const elapsed = Date.now() - baseTs;
         const delayMs = Math.max(0, escalationDelayMs - elapsed);
@@ -652,37 +653,71 @@ export function createEmergencyService({
       caregiverId = null,
       isEmergencyContact = true,
     }) {
-      const contact = await withTransaction(async (client) => {
-        const existing = await repo.lockEmergencyContacts(client, elderId);
-        const used = new Set(existing.map((c) => Number(c.priority_order)));
-        const nextPriority = [1, 2, 3].find((slot) => !used.has(slot));
+      try {
+        const contact = await withTransaction(async (client) => {
+          const elder = await repo.lockElderRow(client, elderId);
+          if (!elder) {
+            throw new AppError(404, 'ELDER_NOT_FOUND', 'حساب المسن غير موجود', 'Elder not found');
+          }
 
-        if (!nextPriority) {
+          const existing = await repo.lockEmergencyContacts(client, elderId);
+          const duplicate = existing.find(
+            (c) => (caregiverId && c.caregiver_id === caregiverId) || (phone && c.phone === phone)
+          );
+          if (duplicate) {
+            throw new AppError(
+              409,
+              'DUPLICATE_EMERGENCY_CONTACT',
+              'جهة اتصال الطوارئ مضافة مسبقاً',
+              'This caregiver or phone number is already in the emergency contacts list'
+            );
+          }
+
+          const used = new Set(existing.map((c) => Number(c.priority_order)));
+          const nextPriority = [1, 2, 3].find((slot) => !used.has(slot));
+
+          if (!nextPriority) {
+            throw new AppError(
+              409,
+              'MAX_EMERGENCY_CONTACTS',
+              'تم الوصول للحد الأقصى لجهات اتصال الطوارئ (3 جهات)',
+              'Maximum of 3 emergency contacts reached'
+            );
+          }
+
+          return repo.createEmergencyContact(client, {
+            elderId,
+            caregiverId,
+            priorityOrder: nextPriority,
+            name,
+            relation,
+            phone,
+            isEmergencyContact,
+          });
+        });
+
+        return { contact };
+      } catch (err) {
+        if (err?.code === '23503') {
           throw new AppError(
-            409,
-            'MAX_EMERGENCY_CONTACTS',
-            'تم الوصول للحد الأقصى لجهات اتصال الطوارئ (3 جهات)',
-            'Maximum of 3 emergency contacts reached'
+            404,
+            'CAREGIVER_NOT_FOUND',
+            'حساب فرد العائلة غير موجود',
+            'Referenced caregiver not found'
           );
         }
-
-        return repo.createEmergencyContact(client, {
-          elderId,
-          caregiverId,
-          priorityOrder: nextPriority,
-          name,
-          relation,
-          phone,
-          isEmergencyContact,
-        });
-      });
-
-      return { contact };
+        throw err;
+      }
     },
 
     async deleteContact({ elderId, contactId }) {
       try {
         const deleted = await withTransaction(async (client) => {
+          const elder = await repo.lockElderRow(client, elderId);
+          if (!elder) {
+            throw new AppError(404, 'ELDER_NOT_FOUND', 'حساب المسن غير موجود', 'Elder not found');
+          }
+
           const existing = await repo.lockEmergencyContacts(client, elderId);
           const target = existing.find((c) => c.contact_id === contactId);
           if (!target) {
@@ -725,6 +760,11 @@ export function createEmergencyService({
 
     async reorderContacts({ elderId, orderedContactIds }) {
       const contacts = await withTransaction(async (client) => {
+        const elder = await repo.lockElderRow(client, elderId);
+        if (!elder) {
+          throw new AppError(404, 'ELDER_NOT_FOUND', 'حساب المسن غير موجود', 'Elder not found');
+        }
+
         const existing = await repo.lockEmergencyContacts(client, elderId);
         const existingIds = new Set(existing.map((c) => c.contact_id));
         const requestedIds = new Set(orderedContactIds);

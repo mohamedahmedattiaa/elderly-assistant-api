@@ -224,12 +224,18 @@ export async function findCaregiverNameById(caregiverId, client = pool) {
 export async function listActiveEventsForRecovery(client = pool) {
   const { rows } = await client.query(
     `SELECT e.event_id, e.user_id, e.triggered_at,
-            MAX(ea.priority_step) AS last_step,
-            MAX(ea.attempted_at) AS last_attempted_at
+            la.priority_step AS last_step,
+            la.status AS last_action_status,
+            la.attempted_at AS last_attempted_at
      FROM emergency_event e
-     LEFT JOIN emergency_action ea ON ea.event_id = e.event_id
-     WHERE e.status = 'active'
-     GROUP BY e.event_id`
+     LEFT JOIN LATERAL (
+       SELECT priority_step, status, attempted_at
+       FROM emergency_action
+       WHERE event_id = e.event_id
+       ORDER BY attempted_at DESC, priority_step DESC
+       LIMIT 1
+     ) la ON true
+     WHERE e.status = 'active'`
   );
   return rows;
 }
