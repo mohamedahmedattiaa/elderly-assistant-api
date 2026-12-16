@@ -18,6 +18,7 @@ const CATEGORY_TYPES = {
 const ERROR_MESSAGES_AR = {
   INVALID_ELDER_ID: 'معرّف المسن غير صالح',
   FORBIDDEN: 'ليس لديك صلاحية للوصول إلى هذه البيانات',
+  CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED: 'يمكن للمسن فقط تعليم الإشعارات كمقروءة',
   INVALID_CATEGORY: 'فئة الإشعارات غير صالحة',
 };
 
@@ -26,7 +27,7 @@ const fail = (status, code, messageEn) =>
 
 router.use(requireAuth, blockAdmin);
 
-function authorizeElder(req, res, next) {
+function authorizeElder(req, res, next, { write = false } = {}) {
   const elderId = req.method === 'GET' ? req.query.elder_id : req.body.elder_id;
 
   if (!UUID.test(elderId || '')) {
@@ -44,9 +45,24 @@ function authorizeElder(req, res, next) {
     return next(fail(403, 'FORBIDDEN', 'Access denied'));
   }
 
+  if (write) {
+    // No consent permission authorizes a caregiver to change notification state:
+    // `read_only` is read access, and notifications have no per-caregiver read
+    // state. Fail closed until a reviewer defines the caregiver semantics.
+    return next(
+      fail(
+        403,
+        'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED',
+        'Only the elder can mark notifications as read'
+      )
+    );
+  }
+
   req.params.elderId = elderId;
   return requireConsent('read_only')(req, res, next);
 }
+
+const authorizeElderWrite = (req, res, next) => authorizeElder(req, res, next, { write: true });
 
 router.get('/', authorizeElder, async (req, res, next) => {
   try {
@@ -86,7 +102,7 @@ router.get('/', authorizeElder, async (req, res, next) => {
   }
 });
 
-router.patch('/read-all', authorizeElder, async (req, res, next) => {
+router.patch('/read-all', authorizeElderWrite, async (req, res, next) => {
   try {
     const { elder_id: elderId } = req.body;
 

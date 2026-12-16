@@ -508,4 +508,44 @@ test('[postgres] caregiver reads go through the real consent SQL (approved link 
     asCaregiver(crypto.randomUUID())
   );
   assert.equal(stranger.status, 403);
+
+  // Reads still work for an approved caregiver (read_only), but the caregiver
+  // cannot write on the elder's behalf. These requests are rejected before any
+  // INSERT/UPDATE, so they change nothing.
+  const notifications = await read(
+    `/api/notifications?elder_id=${link.user_id}`,
+    asCaregiver(link.caregiver_id)
+  );
+  assert.equal(notifications.status, 200);
+  const strangerNotifications = await read(
+    `/api/notifications?elder_id=${link.user_id}`,
+    asCaregiver(crypto.randomUUID())
+  );
+  assert.equal(strangerNotifications.status, 403);
+
+  const write = (method, path, body, bearer) =>
+    fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(body),
+    });
+  for (const bearer of [asCaregiver(link.caregiver_id), asCaregiver(crypto.randomUUID())]) {
+    const checkin = await write(
+      'POST',
+      '/api/checkins',
+      { user_id: link.user_id, mood: 'happy' },
+      bearer
+    );
+    assert.equal(checkin.status, 403);
+    assert.equal((await checkin.json()).error.code, 'CAREGIVER_CHECKIN_NOT_PERMITTED');
+
+    const readAll = await write(
+      'PATCH',
+      '/api/notifications/read-all',
+      { elder_id: link.user_id },
+      bearer
+    );
+    assert.equal(readAll.status, 403);
+    assert.equal((await readAll.json()).error.code, 'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED');
+  }
 });

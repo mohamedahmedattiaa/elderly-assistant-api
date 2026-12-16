@@ -2,7 +2,7 @@ import express from 'express';
 import { query } from '../infra/db.js';
 import { AppError } from '../middleware/error-handler.js';
 import { requireAuth } from '../middleware/auth.js';
-import { blockAdmin, requireConsent, requireRole } from '../middleware/rbac.js';
+import { blockAdmin } from '../middleware/rbac.js';
 import { createNoopSocketGateway } from '../infra/socket.js';
 import { EVENTS } from '../infra/events.js';
 
@@ -11,6 +11,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ERROR_MESSAGES_AR = {
   INVALID_USER_ID: 'معرّف المسن غير صالح',
   FORBIDDEN: 'ليس لديك صلاحية لتنفيذ هذا الإجراء',
+  CAREGIVER_CHECKIN_NOT_PERMITTED: 'يمكن للمسن فقط تسجيل الاطمئنان اليومي',
   INVALID_MOOD: 'الحالة المزاجية غير صالحة',
   INVALID_WATER_CUPS: 'عدد أكواب الماء غير صالح',
   INVALID_WALKING_MINUTES: 'عدد دقائق المشي غير صالح',
@@ -41,11 +42,16 @@ export function createCheckinsRouter({ socket = createNoopSocketGateway() } = {}
             return next(fail(403, 'FORBIDDEN', 'Access denied'));
           }
         } else if (req.user.role === 'family') {
-          req.params.elderId = elderId;
-          return requireRole('family')(req, _res, (roleError) => {
-            if (roleError) return next(roleError);
-            requireConsent('read_only')(req, _res, next);
-          });
+          // No consent permission authorizes a caregiver to create a check-in:
+          // `read_only` is read access, and the documented flow is "elder submits
+          // check-in". Fail closed until a reviewer defines a caregiver permission.
+          return next(
+            fail(
+              403,
+              'CAREGIVER_CHECKIN_NOT_PERMITTED',
+              'Check-ins can only be submitted by the elder'
+            )
+          );
         } else {
           return next(fail(403, 'FORBIDDEN', 'Access denied'));
         }
