@@ -5,13 +5,17 @@
 // are NOT protected by this gate and this file must never be read as saying
 // every caregiver write across the merged demos is protected.
 //
-// BASELINE-TO-FINAL TRANSITION: GATE_PHASE is 'pre-client-type' until the
-// client_type stage. That stage flips the constant and the expectations in one
-// commit. The feature-detection test below fails if the constant is wrong.
+// BASELINE-TO-FINAL TRANSITION: GATE_PHASE was 'pre-client-type' (every family
+// token got 403 MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE and any client_type claim
+// was ignored). The client_type commit flipped it to 'client-type' and replaced
+// the expectations below in the same diff: a signed web claim now gets
+// 403 WEB_PORTAL_READ_ONLY, mobile and legacy (no claim) tokens pass the gate.
+// The feature-detection test fails if the constant disagrees with jwt.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
 import { verifyAccessToken } from '../src/infra/jwt.js';
+import { requireMobileClientAuthorization } from '../src/middleware/rbac.js';
 import { withApp } from './helpers/app-harness.js';
 import { collectRoutes } from './helpers/route-stacks.js';
 import {
@@ -26,7 +30,7 @@ import {
   signAccessFixture,
 } from './helpers/fixture-tokens.js';
 
-export const GATE_PHASE = 'pre-client-type';
+export const GATE_PHASE = 'client-type';
 
 const GATE = 'requireMobileClientAuthorization';
 
@@ -136,35 +140,57 @@ const GATED_CHAIN_REQUESTS = NON_GET_ROUTES.filter((r) => r.gate === 'chain').ma
   return { method, path, body, key: r.key };
 });
 
-test('pre-client-type baseline: every family fixture is refused by the gate; claims and forged inputs change nothing', async () => {
-  assert.equal(GATE_PHASE, 'pre-client-type');
+test('client-type phase: web and forged-web tokens are refused by the gate on every gated route', async () => {
+  assert.equal(GATE_PHASE, 'client-type');
   await withApp(async (call) => {
-    for (const [name, fixture] of Object.entries(FAMILY_FIXTURES)) {
+    for (const name of ['family-web', 'family-forged']) {
       for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
         const forged = name === 'family-forged';
         const response = await call(method, path, {
-          fixture,
+          fixture: FAMILY_FIXTURES[name],
           headers: forged ? FORGED_HEADERS : {},
           body: forged && body ? { ...body, client: 'mobile', client_type: 'mobile' } : body,
         });
         assert.equal(response.status, 403, `${name} ${key}`);
-        assert.equal(
-          response.payload.error.code,
-          'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
-          `${name} ${key}`
-        );
+        assert.equal(response.payload.error.code, 'WEB_PORTAL_READ_ONLY', `${name} ${key}`);
       }
     }
   });
 });
 
-test('pre-client-type baseline: an unknown client_type claim is ignored and behaves as legacy', async () => {
-  assert.equal(GATE_PHASE, 'pre-client-type');
+test('client-type phase: the retired gate code is gone from every gated route', async () => {
+  await withApp(async (call) => {
+    for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
+      const response = await call(method, path, { fixture: FAMILY_FIXTURES['family-web'], body });
+      assert.notEqual(
+        response.payload?.error?.code,
+        'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
+        key
+      );
+    }
+  });
+});
+
+test('client-type phase: mobile and legacy fixtures pass the gate itself', () => {
+  for (const name of ['family-mobile', 'family-legacy']) {
+    const claims = verifyAccessToken(signAccessFixture(FAMILY_FIXTURES[name]), TEST_ACCESS_SECRET);
+    let received = 'not-called';
+    requireMobileClientAuthorization({ user: claims }, {}, (error) => {
+      received = error;
+    });
+    assert.equal(received, undefined, name);
+    assert.equal(claims.client_type, 'mobile', name);
+  }
+  // Past the gate, DB-backed consent runs; that path is covered by the live
+  // integration test (tests/demo-3.integration.test.js).
+});
+
+test('client-type phase: an unknown client_type claim is an invalid token (401)', async () => {
   await withApp(async (call) => {
     const token = signAccessFixture({ userId: CAREGIVER, role: 'family', clientType: 'desktop' });
     const response = await call('POST', '/api/appointments', { token, body: { elder_id: ELDER } });
-    assert.equal(response.status, 403);
-    assert.equal(response.payload.error.code, 'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE');
+    assert.equal(response.status, 401);
+    assert.equal(response.payload.error.code, 'UNAUTHORIZED');
   });
 });
 

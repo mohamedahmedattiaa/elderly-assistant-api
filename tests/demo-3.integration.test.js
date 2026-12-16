@@ -271,6 +271,63 @@ test('[postgres] routine reminder with stock logs a dose without touching stock 
   }
 });
 
+test('[postgres] client_type gate: web is refused first; mobile and legacy reach real consent', async (t) => {
+  if (!dbReady) return t.skip('PostgreSQL / seed data unavailable');
+
+  const { rows } = await pool.query(
+    `SELECT caregiver_id, user_id FROM elder_caregiver_link
+     WHERE consent_status = 'approved' LIMIT 1`
+  );
+  if (!rows.length) return t.skip('no approved caregiver link in seed');
+  const link = rows[0];
+
+  const tokens = createJwtTokenProvider({
+    accessSecret: process.env.JWT_SECRET,
+    refreshSecret: 'demo3-integration-refresh-123456',
+  });
+  const as = (id, clientType) =>
+    tokens.issueAccess({
+      user_id: id,
+      role: 'family',
+      phone: '+201000000009',
+      client_type: clientType,
+    });
+  const send = async (method, path, bearer, body) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, code: (await response.json()).error?.code };
+  };
+  // Both requests below are refused before any INSERT/UPDATE, so nothing changes.
+  const putCard = (bearer) => send('PUT', `/api/elders/${link.user_id}/medical-card`, bearer, {});
+  const postHospital = (bearer) =>
+    send('POST', '/api/hospitals', bearer, { user_id: link.user_id });
+
+  const stranger = crypto.randomUUID();
+  // Web is refused by the gate even for a linked caregiver, before any consent lookup.
+  for (const request of [putCard, postHospital]) {
+    assert.deepEqual(await request(as(link.caregiver_id, 'web')), {
+      status: 403,
+      code: 'WEB_PORTAL_READ_ONLY',
+    });
+    assert.equal((await request(as(stranger, 'web'))).code, 'WEB_PORTAL_READ_ONLY');
+  }
+  // Mobile and legacy (no claim) tokens pass the gate and reach the real consent SQL.
+  for (const clientType of ['mobile', undefined]) {
+    const refused = await postHospital(as(stranger, clientType));
+    assert.deepEqual(refused, { status: 403, code: 'FORBIDDEN' });
+    const linked = await postHospital(as(link.caregiver_id, clientType));
+    assert.notEqual(linked.code, 'WEB_PORTAL_READ_ONLY');
+    assert.ok(linked.status >= 400, 'incomplete body is rejected, no hospital created');
+    assert.equal(
+      (await putCard(as(link.caregiver_id, clientType))).code,
+      'MEDICAL_CARD_UPDATE_UNAVAILABLE'
+    );
+  }
+});
+
 test('[redis] DEMO-2 idempotency middleware replays and rejects reuse with the real store', async (t) => {
   if (!redisReady) return t.skip('Redis unavailable');
 

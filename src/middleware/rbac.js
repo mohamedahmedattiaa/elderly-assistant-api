@@ -37,17 +37,25 @@ export function requireRole(...allowedRoles) {
   };
 }
 
+// Caregiver writes are allowed from the mobile app only. The client type comes
+// from the signed token claim (self-declared at login), never from a request
+// header or body. A token with no claim is a legacy mobile token.
 export function requireMobileClientAuthorization(req, _res, next) {
   if (req.user?.role !== 'family') {
+    return next();
+  }
+
+  const clientType = req.user.client_type;
+  if (clientType === undefined || clientType === 'mobile') {
     return next();
   }
 
   return next(
     new AppError(
       403,
-      'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
-      'تعذر التحقق من أن الطلب صادر من تطبيق الهاتف المحمول',
-      'Mobile client authorization is unavailable'
+      'WEB_PORTAL_READ_ONLY',
+      'بوابة الويب للقراءة فقط. استخدم تطبيق الهاتف المحمول لإجراء التعديلات',
+      'The web portal is read-only; use the mobile app to make changes'
     )
   );
 }

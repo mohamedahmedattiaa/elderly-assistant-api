@@ -24,9 +24,9 @@ export const FAMILY_FIXTURES = Object.freeze({
   'family-web': { userId: CAREGIVER, role: 'family', clientType: 'web' },
   'family-mobile': { userId: CAREGIVER, role: 'family', clientType: 'mobile' },
   'family-legacy': { userId: CAREGIVER, role: 'family' },
-  // Same legacy token; the forged request headers and body fields are added by
-  // the caller. It exists to prove they never change the outcome.
-  'family-forged': { userId: CAREGIVER, role: 'family' },
+  // A web token. The caller adds forged mobile headers and body fields to prove
+  // they can never upgrade it.
+  'family-forged': { userId: CAREGIVER, role: 'family', clientType: 'web' },
 });
 
 export const FORGED_HEADERS = Object.freeze({

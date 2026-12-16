@@ -23,13 +23,14 @@ async function withServer(fn) {
   try {
     await new Promise((resolve) => server.once('listening', resolve));
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
-    const call = async (method, path, { role, userId, body, headers = {} } = {}) => {
+    const call = async (method, path, { role, userId, body, headers = {}, clientType } = {}) => {
       const requestHeaders = { 'Content-Type': 'application/json', ...headers };
       if (role) {
         requestHeaders.Authorization = `Bearer ${tokens.issueAccess({
           user_id: userId,
           role,
           phone: '+201000000001',
+          client_type: clientType,
         })}`;
       }
       const response = await fetch(`${baseUrl}${path}`, {
@@ -125,7 +126,7 @@ const caregiverWrites = [
   ['PUT', `/api/elders/${ELDER}/medical-card`, {}],
 ];
 
-test('mobile-client gate: forged client headers or body fields cannot unlock caregiver writes', async () => {
+test('mobile-client gate: forged mobile headers or body fields cannot upgrade a web token', async () => {
   const forged = {
     'X-Client-Type': 'mobile',
     'X-Client': 'flutter',
@@ -146,15 +147,12 @@ test('mobile-client gate: forged client headers or body fields cannot unlock car
         userId: CAREGIVER,
         body: forgedBody,
         headers: forged,
+        clientType: 'web',
       });
       assert.equal(response.status, 403, `${method} ${path}`);
       // The gate runs before the consent lookup, so no database is needed and the
-      // failure reason is the missing trusted client identity, not consent.
-      assert.equal(
-        response.payload.error.code,
-        'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
-        `${method} ${path}`
-      );
+      // failure reason is the signed web client claim, not consent.
+      assert.equal(response.payload.error.code, 'WEB_PORTAL_READ_ONLY', `${method} ${path}`);
     }
   });
 });

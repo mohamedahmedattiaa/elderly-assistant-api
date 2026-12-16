@@ -48,7 +48,7 @@ test('DEMO-3: protected APIs reject requests without authentication', async (t) 
   }
 });
 
-test('DEMO-3: caregiver writes fail closed without trusted mobile-client authorization', async () => {
+test('DEMO-3: web-portal caregiver tokens are refused on every gated write', async () => {
   const previousSecret = process.env.JWT_SECRET;
   const secret = 'demo3-test-access-secret-123456';
   process.env.JWT_SECRET = secret;
@@ -62,6 +62,7 @@ test('DEMO-3: caregiver writes fail closed without trusted mobile-client authori
     user_id: '20000000-0000-4000-8000-000000000001',
     role: 'family',
     phone: '+201000000001',
+    client_type: 'web',
   });
 
   const server = app.listen(0, '127.0.0.1');
@@ -88,7 +89,7 @@ test('DEMO-3: caregiver writes fail closed without trusted mobile-client authori
 
       assert.equal(response.status, 403, `${method} ${path}`);
       const payload = await response.json();
-      assert.equal(payload.error.code, 'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE');
+      assert.equal(payload.error.code, 'WEB_PORTAL_READ_ONLY');
     }
   } finally {
     await new Promise((resolve, reject) => {
@@ -177,7 +178,7 @@ test('DEMO-3: check-in, location log and notification read-all enforce auth, adm
       assert.equal(crossElder.status, 403, `${label} elder acting for another elder`);
       assert.notEqual(
         crossElder.payload.error.code,
-        'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
+        'WEB_PORTAL_READ_ONLY',
         `${label} must not be mobile-gated`
       );
     }
