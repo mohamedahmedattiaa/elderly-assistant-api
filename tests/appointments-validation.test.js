@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 import { createApp } from '../src/app.js';
 import { createJwtTokenProvider } from '../src/infra/jwt.js';
-import { parseWith } from '../src/routes/appointments.js';
 import {
+  parseWith,
   listAppointmentsQuerySchema,
   createAppointmentSchema,
   updateAppointmentSchema,
@@ -121,9 +121,11 @@ test('GET /api/appointments rejects a missing or malformed elder_id before any d
     accessSecret: secret,
     refreshSecret: 'appointments-validation-refresh-123456',
   });
+  // A caregiver must always name the elder; an elder omitting it reads their own
+  // appointments (covered in appointments-slice.test.js).
   const token = tokens.issueAccess({
-    user_id: ELDER,
-    role: 'elder',
+    user_id: '20000000-0000-4000-8000-000000000001',
+    role: 'family',
     phone: '+201000000001',
   });
   const server = createApp().listen(0, '127.0.0.1');

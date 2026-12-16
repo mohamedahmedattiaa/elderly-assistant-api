@@ -16,7 +16,7 @@ import { createNoopSosQueue, DEFAULT_ESCALATION_DELAY_MS } from './infra/jobs/so
 import { createNoopSocketGateway } from './infra/socket.js';
 
 import { createRemindersRouter } from './features/reminders/reminders-routes.js';
-import { createAppointmentsRouter } from './routes/appointments.js';
+import { createAppointmentsRouter } from './features/appointments/appointments-routes.js';
 import { createCheckinsRouter } from './routes/checkins.js';
 import { createHospitalsRouter } from './routes/hospitals.js';
 
