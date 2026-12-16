@@ -27,7 +27,7 @@ import {
   createLocationsRouter,
 } from './features/locations/locations-routes.js';
 import { createNotificationsRouter } from './features/notifications/notifications-routes.js';
-import wayHomeRouter from './routes/way-home.js';
+import { createWayHomeRouter } from './features/way-home/way-home-routes.js';
 
 export function createApp({
   socket = createNoopSocketGateway(),
@@ -46,6 +46,7 @@ export function createApp({
   reportsRouter = createReportsRouter(),
   locationsRouter = createLocationsRouter(),
   notificationsRouter = createNotificationsRouter(),
+  wayHomeRouter = createWayHomeRouter(),
   homeAddressRouter = createHomeAddressRouter(),
 } = {}) {
   const app = express();
