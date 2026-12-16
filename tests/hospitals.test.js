@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateHospitalData } from '../src/routes/hospitals.js';
+import { validateHospitalData } from '../src/features/hospitals/hospitals-schemas.js';
 
 test('hospital specialties are trimmed and de-duplicated case-insensitively', () => {
   const data = {

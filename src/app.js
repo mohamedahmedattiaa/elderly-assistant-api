@@ -18,7 +18,7 @@ import { createNoopSocketGateway } from './infra/socket.js';
 import { createRemindersRouter } from './features/reminders/reminders-routes.js';
 import { createAppointmentsRouter } from './features/appointments/appointments-routes.js';
 import { createCheckinsRouter } from './routes/checkins.js';
-import { createHospitalsRouter } from './routes/hospitals.js';
+import { createHospitalsRouter } from './features/hospitals/hospitals-routes.js';
 
 import { createEldersRouter } from './routes/elders.js';
 import locationsRouter from './routes/locations.js';
