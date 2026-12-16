@@ -51,23 +51,6 @@ function validateUuid(value, fieldName) {
   }
 }
 
-function requireIdempotencyKey(req, _res, next) {
-  const key = req.get('Idempotency-Key') || req.get('X-Idempotency-Key');
-
-  if (!key?.trim()) {
-    return next(
-      appError(
-        400,
-        'IDEMPOTENCY_KEY_REQUIRED',
-        'مفتاح منع تكرار العملية مطلوب',
-        'Idempotency-Key header is required'
-      )
-    );
-  }
-
-  return next();
-}
-
 function setScanElder(req, _res, next) {
   try {
     const elderId = req.body?.elder_id || req.get('X-Elder-Id');
@@ -314,7 +297,6 @@ export function createRemindersRouter({
     requireMobileClientAuthorization,
     loadReminderElder,
     requireConsent('share_meds'),
-    requireIdempotencyKey,
     idempotencyMiddleware,
     validateDoseStatus,
     logDoseController
@@ -327,7 +309,6 @@ export function createRemindersRouter({
     requireMobileClientAuthorization,
     loadReminderElder,
     requireConsent('share_meds'),
-    requireIdempotencyKey,
     idempotencyMiddleware,
     validateRefill,
     refillReminderController
