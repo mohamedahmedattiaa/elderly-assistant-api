@@ -480,6 +480,8 @@ Already wired in `RafiqApiClient.submitDailyCheckIn()`.
 }
 ```
 
+> **Temporary caregiver restriction (fail closed):** `POST /api/checkins` and `PATCH /api/notifications/read-all` currently return `403` for caregiver (`family`) tokens (`CAREGIVER_CHECKIN_NOT_PERMITTED`, `CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED`). No existing consent permission authorizes these writes (`read_only` is read access). Elder-owned operations remain available: an elder can submit their own check-in and mark their own notifications read, and `GET /api/notifications` still works for approved caregivers. The restriction stays until product explicitly authorizes caregiver check-ins and defines caregiver notification read state.
+
 #### `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf`
 Powers `WeeklyReportScreen` (`223:4041`) and the `88%` adherence bar chart on `FamilyRemindersScreen` (`223:3687`).
 ```json

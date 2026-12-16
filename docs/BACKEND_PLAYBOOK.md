@@ -158,6 +158,7 @@ src/
 - `POST /api/checkins` — `{ user_id, mood, took_medicines, drank_water, moved_today, created_at }` → emits `elder_status_update`.
 - `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf` — 7-day adherence %, delta vs last week, daily breakdown, hydration avg, active days.
 - `GET /api/notifications?elder_id=&category=all|meds|sos|daily` & `PATCH /api/notifications/read-all`.
+- **Temporary fail-closed restriction:** `POST /api/checkins` and `PATCH /api/notifications/read-all` currently return `403` for caregiver (`family`) tokens (`CAREGIVER_CHECKIN_NOT_PERMITTED`, `CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED`). No existing consent permission authorizes these writes (`read_only` is read access). Elder-owned operations remain available: an elder can submit their own check-in and mark their own notifications read, and `GET /api/notifications` still works for approved caregivers. The restriction stays until product explicitly authorizes caregiver check-ins and defines caregiver notification read state.
 
 ### 5.8 AI Voice Bridge & Medicine Box Scanner
 - `POST /api/voice/interact`: Accepts `application/json` or `multipart/form-data` (`audio_file`). Forwards `elder_context` to FastAPI `POST /ai/process-voice`, logs `voice_interaction` in PostgreSQL, enforces deterministic backend side effects, and returns `AiVoiceApiResponse` (`transcript`, `intent`, `entities`, `client_action`, `response_text`, `dose_logged`, `next_dose_time`, `audio_url: null`).
