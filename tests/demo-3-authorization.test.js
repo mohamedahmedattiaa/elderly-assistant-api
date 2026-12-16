@@ -84,15 +84,16 @@ test('check-in: an elder passes authorization for their own id only', async () =
   });
 });
 
-test('notifications read-all: a caregiver is refused, an elder only for their own id', async () => {
+test('notifications read-all: a web caregiver is refused, an elder only for their own id', async () => {
   await withServer(async (call) => {
     const caregiver = await call('PATCH', '/api/notifications/read-all', {
       role: 'family',
       userId: CAREGIVER,
+      clientType: 'web',
       body: { elder_id: ELDER },
     });
     assert.equal(caregiver.status, 403);
-    assert.equal(caregiver.payload.error.code, 'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED');
+    assert.equal(caregiver.payload.error.code, 'WEB_PORTAL_READ_ONLY');
 
     const other = await call('PATCH', '/api/notifications/read-all', {
       role: 'elder',

@@ -17,6 +17,8 @@ import { createJwtTokenProvider } from '../src/infra/jwt.js';
 import { createRemindersService } from '../src/features/reminders/reminders-service.js';
 import { createLocationsRepository } from '../src/features/locations/locations-repository.js';
 import { createLocationsService } from '../src/features/locations/locations-service.js';
+import { createNotificationsRepository } from '../src/features/notifications/notifications-repository.js';
+import { createNotificationsService } from '../src/features/notifications/notifications-service.js';
 import { createMedicalCardRepository } from '../src/features/medical-card/medical-card-repository.js';
 import { createMedicalCardService } from '../src/features/medical-card/medical-card-service.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
@@ -492,6 +494,98 @@ test('[postgres] home address GET shape and partial PUT run real SQL (rolled bac
   assert.equal(after.home_address === 'Temp St', false, 'nothing was persisted');
 });
 
+test('[postgres] caregiver notification isolation: two caregivers and one elder (rolled back)', async (t) => {
+  if (!dbReady) return t.skip('PostgreSQL / seed data unavailable');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const run = (sql, params) => client.query(sql, params);
+    const service = createNotificationsService({
+      repo: createNotificationsRepository({ query: run }),
+    });
+
+    const caregiver = async (phone) =>
+      (
+        await run(`INSERT INTO caregiver (name, phone) VALUES ($1, $2) RETURNING caregiver_id`, [
+          `Temp ${phone}`,
+          phone,
+        ])
+      ).rows[0].caregiver_id;
+    const a = await caregiver('+201099990001');
+    const b = await caregiver('+201099990002');
+
+    const insert = async (caregiverId, type) =>
+      (
+        await run(
+          `INSERT INTO notification (user_id, caregiver_id, type, content)
+           VALUES ($1, $2, $3, 'isolation test') RETURNING notification_id`,
+          [elder.user_id, caregiverId, type]
+        )
+      ).rows[0].notification_id;
+    const wide = await insert(null, 'stock');
+    const forA = await insert(a, 'sos');
+    const forB = await insert(b, 'sos');
+    const mine = new Set([wide, forA, forB]);
+
+    const ids = (result) =>
+      result.notifications
+        .map((row) => row.notification_id)
+        .filter((id) => mine.has(id))
+        .sort();
+    const status = async () =>
+      Object.fromEntries(
+        (
+          await run(
+            `SELECT notification_id, status FROM notification WHERE notification_id = ANY($1::uuid[])`,
+            [[...mine]]
+          )
+        ).rows.map((row) => [row.notification_id, row.status])
+      );
+
+    const actorA = { role: 'family', user_id: a };
+    const actorB = { role: 'family', user_id: b };
+    const elderActor = { role: 'elder', user_id: elder.user_id };
+
+    // Listing: a caregiver sees elder-wide rows and their own, never another caregiver's.
+    assert.deepEqual(
+      ids(await service.listNotifications(elder.user_id, 'all', actorA)),
+      [wide, forA].sort()
+    );
+    assert.deepEqual(
+      ids(await service.listNotifications(elder.user_id, 'all', actorB)),
+      [wide, forB].sort()
+    );
+    // The elder's own listing is unchanged: everything for the elder.
+    assert.deepEqual(
+      ids(await service.listNotifications(elder.user_id, 'all', elderActor)),
+      [wide, forA, forB].sort()
+    );
+    assert.deepEqual(ids(await service.listNotifications(elder.user_id, 'sos', actorA)), [forA]);
+
+    // Caregiver A marking all read touches only A's own row.
+    assert.equal((await service.markAllRead(elder.user_id, actorA)).updated_count, 1);
+    assert.deepEqual(await status(), { [wide]: 'unread', [forA]: 'read', [forB]: 'unread' });
+
+    // Caregiver B cannot affect A's rows or the elder-wide row.
+    assert.equal((await service.markAllRead(elder.user_id, actorB)).updated_count, 1);
+    assert.deepEqual(await status(), { [wide]: 'unread', [forA]: 'read', [forB]: 'read' });
+
+    // The elder marks only elder-wide rows; caregiver-addressed rows are untouched.
+    await run(`UPDATE notification SET status = 'unread' WHERE notification_id = ANY($1::uuid[])`, [
+      [forA, forB],
+    ]);
+    assert.equal((await service.markAllRead(elder.user_id, elderActor)).updated_count >= 1, true);
+    assert.deepEqual(await status(), { [wide]: 'read', [forA]: 'unread', [forB]: 'unread' });
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+
+  const leftover = await pool.query(`SELECT 1 FROM notification WHERE content = 'isolation test'`);
+  assert.equal(leftover.rowCount, 0, 'nothing was persisted');
+});
+
 test('[redis] DEMO-2 idempotency middleware replays and rejects reuse with the real store', async (t) => {
   if (!redisReady) return t.skip('Redis unavailable');
 
@@ -797,14 +891,29 @@ test('[postgres] caregiver reads go through the real consent SQL (approved link 
     );
     assert.equal(checkin.status, 403);
     assert.equal((await checkin.json()).error.code, 'CAREGIVER_CHECKIN_NOT_PERMITTED');
+  }
 
-    const readAll = await write(
+  // read-all is no longer refused outright: an unlinked caregiver fails real
+  // consent, and a web caregiver fails the gate. (A linked caregiver's success
+  // path is exercised in the rolled-back isolation test, not against live rows.)
+  const readAll = async (bearer) => {
+    const response = await write(
       'PATCH',
       '/api/notifications/read-all',
       { elder_id: link.user_id },
       bearer
     );
-    assert.equal(readAll.status, 403);
-    assert.equal((await readAll.json()).error.code, 'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED');
-  }
+    return { status: response.status, code: (await response.json()).error?.code };
+  };
+  assert.deepEqual(await readAll(asCaregiver(crypto.randomUUID())), {
+    status: 403,
+    code: 'FORBIDDEN',
+  });
+  const webToken = tokens.issueAccess({
+    user_id: link.caregiver_id,
+    role: 'family',
+    phone: '+201000000009',
+    client_type: 'web',
+  });
+  assert.deepEqual(await readAll(webToken), { status: 403, code: 'WEB_PORTAL_READ_ONLY' });
 });

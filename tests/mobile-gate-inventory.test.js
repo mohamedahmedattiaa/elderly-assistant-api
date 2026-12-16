@@ -53,11 +53,7 @@ const NON_GET_ROUTES = [
   { key: 'POST /api/reminders/scan-box', gate: 'chain' },
   // Named exceptions (not yet gated at route level).
   { key: 'POST /api/locations/log', gate: 'chain' },
-  {
-    key: 'PATCH /api/notifications/read-all',
-    gate: 'none',
-    reason: 'caregiver read-all is refused inline until notifications semantics stage',
-  },
+  { key: 'PATCH /api/notifications/read-all', gate: 'chain' },
   // Not caregiver-writable: elders only, or caregivers refused inline.
   {
     key: 'PUT /api/elders/:elderId/home-address',
@@ -189,8 +185,13 @@ test('client-type phase: an unknown client_type claim is an invalid token (401)'
 test('baseline: elder and admin callers are refused before the gate on caregiver-only routes', async () => {
   await withApp(async (call) => {
     for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
-      // Elders may log their own doses and locations, so these are not role-refused.
-      if (key.includes('log-dose') || key.includes('/locations/log')) continue;
+      // Elders may log their own doses and locations and mark their own notifications read,
+      // so these are not role-refused.
+      if (
+        ['log-dose', '/locations/log', '/notifications/read-all'].some((part) => key.includes(part))
+      ) {
+        continue;
+      }
       const elder = await call(method, path, { fixture: { userId: ELDER, role: 'elder' }, body });
       assert.equal(elder.status, 403, `elder ${key}`);
       assert.equal(elder.payload.error.code, 'FORBIDDEN', `elder ${key}`);
@@ -212,11 +213,11 @@ test('baseline: inline-refused routes keep their current codes', async () => {
     assert.equal(checkin.payload.error.code, 'CAREGIVER_CHECKIN_NOT_PERMITTED');
 
     const readAll = await call('PATCH', '/api/notifications/read-all', {
-      fixture: family,
+      fixture: FAMILY_FIXTURES['family-web'],
       body: { elder_id: ELDER },
     });
     assert.equal(readAll.status, 403);
-    assert.equal(readAll.payload.error.code, 'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED');
+    assert.equal(readAll.payload.error.code, 'WEB_PORTAL_READ_ONLY');
 
     const homeAddress = await call('PUT', `/api/elders/${ELDER}/home-address`, {
       fixture: family,

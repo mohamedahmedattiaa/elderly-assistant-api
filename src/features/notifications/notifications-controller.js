@@ -3,8 +3,16 @@ import { requireConsent } from '../../middleware/rbac.js';
 import { isUuid, notificationError } from './notifications-schemas.js';
 
 export function createNotificationsController({ service, consent = requireConsent }) {
-  function authorizeElder(req, res, next, { write = false } = {}) {
-    const elderId = req.method === 'GET' ? req.query.elder_id : req.body.elder_id;
+  // Resolves and authorizes the target elder. An elder omitting elder_id acts on
+  // their own notifications and can never act for another elder. A caregiver
+  // needs an approved link (read_only); the mobile gate has already run for
+  // writes, and caregivers are scoped to their own rows in the repository.
+  function authorizeElder(req, res, next) {
+    const source = req.method === 'GET' ? (req.query ?? {}) : (req.body ?? {});
+    const elderId =
+      source.elder_id === undefined && req.user.role === 'elder'
+        ? req.user.user_id
+        : source.elder_id;
 
     if (!isUuid(elderId)) {
       return next(notificationError(400, 'INVALID_ELDER_ID', 'Invalid elder ID'));
@@ -14,24 +22,12 @@ export function createNotificationsController({ service, consent = requireConsen
       if (req.user.user_id !== elderId) {
         return next(notificationError(403, 'FORBIDDEN', 'Access denied'));
       }
+      req.params.elderId = elderId;
       return next();
     }
 
     if (req.user.role !== 'family') {
       return next(notificationError(403, 'FORBIDDEN', 'Access denied'));
-    }
-
-    if (write) {
-      // No consent permission authorizes a caregiver to change notification state:
-      // `read_only` is read access, and notifications have no per-caregiver read
-      // state. Fail closed until a reviewer defines the caregiver semantics.
-      return next(
-        notificationError(
-          403,
-          'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED',
-          'Only the elder can mark notifications as read'
-        )
-      );
     }
 
     req.params.elderId = elderId;
@@ -41,13 +37,13 @@ export function createNotificationsController({ service, consent = requireConsen
   return {
     authorizeElder,
 
-    authorizeElderWrite(req, res, next) {
-      return authorizeElder(req, res, next, { write: true });
-    },
-
     async list(req, res, next) {
       try {
-        const result = await service.listNotifications(req.query.elder_id, req.query.category);
+        const result = await service.listNotifications(
+          req.params.elderId,
+          req.query.category,
+          req.user
+        );
 
         return res.json(result);
       } catch (error) {
@@ -57,7 +53,7 @@ export function createNotificationsController({ service, consent = requireConsen
 
     async readAll(req, res, next) {
       try {
-        const result = await service.markAllRead(req.body.elder_id);
+        const result = await service.markAllRead(req.params.elderId, req.user);
 
         return res.json(result);
       } catch (error) {
