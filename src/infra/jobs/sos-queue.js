@@ -10,8 +10,8 @@ export function parseRedisConnection(redisUrl = process.env.REDIS_URL || 'redis:
   return {
     host: parsed.hostname || 'localhost',
     port: parsed.port ? Number(parsed.port) : 6379,
-    username: parsed.username || undefined,
-    password: parsed.password || undefined,
+    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     db: dbPath ? Number(dbPath) : 0,
     tls: parsed.protocol === 'rediss:' ? {} : undefined,
     maxRetriesPerRequest: null,
@@ -56,7 +56,7 @@ export function createSosQueue({
       exhausted = false,
       delayMs = defaultDelayMs,
     }) {
-      const stepKey = exhausted ? 'exhausted' : String(toPriority);
+      const stepKey = exhausted || toPriority == null ? 'exhausted' : String(toPriority);
       const jobId = escalationJobId(eventId, stepKey);
 
       return queue.add(
@@ -73,7 +73,7 @@ export function createSosQueue({
 
     async cancelEscalations(eventId) {
       let removed = 0;
-      const knownSteps = ['2', '3', 'exhausted'];
+      const knownSteps = ['1', '2', '3', 'exhausted'];
 
       for (const step of knownSteps) {
         const job = await queue.getJob(escalationJobId(eventId, step));
@@ -83,18 +83,6 @@ export function createSosQueue({
             removed += 1;
           } catch {
             // Job may already be active or removed; DB state-guard handles in-flight jobs.
-          }
-        }
-      }
-
-      const pending = await queue.getJobs(['delayed', 'waiting']);
-      for (const job of pending) {
-        if (job?.data?.eventId === eventId) {
-          try {
-            await job.remove();
-            removed += 1;
-          } catch {
-            // Ignore already-removed / active race
           }
         }
       }

@@ -6,19 +6,22 @@ import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './features/auth/auth-routes.js';
 import { createFamilyRouter } from './features/family/family-routes.js';
 import {
+  createDefaultEmergencyService,
   createEmergencyContactsRouter,
   createEmergencyRouter,
 } from './features/emergency-sos/emergency-routes.js';
-import { createNoopSosQueue } from './infra/jobs/sos-queue.js';
+import { createNoopSosQueue, DEFAULT_ESCALATION_DELAY_MS } from './infra/jobs/sos-queue.js';
 import { createNoopSocketGateway } from './infra/socket.js';
 
 export function createApp({
   socket = createNoopSocketGateway(),
   sosQueue = createNoopSosQueue(),
+  escalationDelayMs = DEFAULT_ESCALATION_DELAY_MS,
+  emergencyService = createDefaultEmergencyService({ socket, sosQueue, escalationDelayMs }),
   authRouter = createAuthRouter(),
   familyRouter = createFamilyRouter({ socket }),
-  emergencyRouter = createEmergencyRouter({ socket, sosQueue }),
-  emergencyContactsRouter = createEmergencyContactsRouter({ socket, sosQueue }),
+  emergencyRouter = createEmergencyRouter({ service: emergencyService }),
+  emergencyContactsRouter = createEmergencyContactsRouter({ service: emergencyService }),
 } = {}) {
   const app = express();
 

@@ -28,15 +28,21 @@ const socket = createSocketGateway(httpServer, {
   subClient,
 });
 
-activeApp = createApp({ socket, sosQueue });
+const emergencyService = createDefaultEmergencyService({
+  socket,
+  sosQueue,
+  escalationDelayMs: env.SOS_ESCALATION_DELAY_MS,
+});
+
+activeApp = createApp({
+  socket,
+  sosQueue,
+  emergencyService,
+  escalationDelayMs: env.SOS_ESCALATION_DELAY_MS,
+});
 
 let inlineWorker = null;
 if (env.SOS_INLINE_WORKER) {
-  const emergencyService = createDefaultEmergencyService({
-    socket,
-    sosQueue,
-    escalationDelayMs: env.SOS_ESCALATION_DELAY_MS,
-  });
   inlineWorker = createSosWorker({
     redisUrl: env.REDIS_URL,
     processor: (job) => emergencyService.processEscalationStep(job.data),
