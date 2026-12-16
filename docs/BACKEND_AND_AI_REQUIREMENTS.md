@@ -211,6 +211,8 @@ Powers `SeniorMedicalCardScreen` (`223:4587`) and `EditSeniorMedicalCardScreen` 
 }
 ```
 
+**Temporary write restriction:** Caregiver write routes return `403` until the backend can distinguish a trusted Family Mobile client from the read-only Family Web Portal. The current signed access token only identifies the `family` role, so all caregiver writes fail closed. Medical-card writes additionally remain unavailable until the API's string allergy entries can be stored without inventing the required database `severity` value (`high`, `mod`, or `low`). The GET endpoint remains available to authorized users.
+
 #### `GET /api/family/permissions` & `PUT /api/family/permissions`
 Powers `FamilyPortalCircleScreen` (`223:3924`) & `FamilyAccountSettingsScreen` (`223:4636`).
 ```json

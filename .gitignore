@@ -17,3 +17,11 @@ coverage/
 # OS & Editor
 .DS_Store
 Thumbs.db
+
+# Local environment backups
+.env.*
+!.env.example
+
+# Backup files
+*.bak
+*.before-auth
