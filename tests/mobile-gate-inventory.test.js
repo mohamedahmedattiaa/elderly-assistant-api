@@ -1,0 +1,224 @@
+// Mobile-gate coverage for DEMO-3 caregiver writes.
+//
+// SCOPE (decision D1): the gate covers DEMO-3 routes only. The DEMO-2 and
+// DEMO-4 caregiver-reachable writes below are documented scope exceptions; they
+// are NOT protected by this gate and this file must never be read as saying
+// every caregiver write across the merged demos is protected.
+//
+// BASELINE-TO-FINAL TRANSITION: GATE_PHASE is 'pre-client-type' until the
+// client_type stage. That stage flips the constant and the expectations in one
+// commit. The feature-detection test below fails if the constant is wrong.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/app.js';
+import { verifyAccessToken } from '../src/infra/jwt.js';
+import { withApp } from './helpers/app-harness.js';
+import { collectRoutes } from './helpers/route-stacks.js';
+import {
+  ADMIN,
+  CAREGIVER,
+  ELDER,
+  FAMILY_FIXTURES,
+  FORGED_HEADERS,
+  OTHER_ELDER,
+  TEST_ACCESS_SECRET,
+  THING,
+  signAccessFixture,
+} from './helpers/fixture-tokens.js';
+
+export const GATE_PHASE = 'pre-client-type';
+
+const GATE = 'requireMobileClientAuthorization';
+
+// Every non-GET DEMO-3 route and how it is guarded. `gate: 'chain'` means the
+// gate is a route-level middleware directly after the role check.
+// `gate: 'none'` routes are named exceptions; each is removed by the stage noted.
+const NON_GET_ROUTES = [
+  { key: 'POST /api/reminders', gate: 'chain' },
+  { key: 'PATCH /api/reminders/:reminderId', gate: 'chain' },
+  { key: 'DELETE /api/reminders/:reminderId', gate: 'chain' },
+  { key: 'POST /api/reminders/:reminderId/log-dose', gate: 'chain' },
+  { key: 'PATCH /api/reminders/:reminderId/refill', gate: 'chain' },
+  { key: 'POST /api/appointments', gate: 'chain' },
+  { key: 'PATCH /api/appointments/:id', gate: 'chain' },
+  { key: 'PATCH /api/appointments/:id/cancel', gate: 'chain' },
+  { key: 'POST /api/hospitals', gate: 'chain' },
+  { key: 'PUT /api/hospitals/:hospitalId', gate: 'chain' },
+  { key: 'DELETE /api/hospitals/:hospitalId', gate: 'chain' },
+  { key: 'PUT /api/elders/:elderId/medical-card', gate: 'chain' },
+  // Named exceptions (not yet gated at route level).
+  {
+    key: 'POST /api/reminders/scan-box',
+    gate: 'none',
+    reason: 'scan-box gate arrives with the reminders slice stage',
+  },
+  {
+    key: 'POST /api/locations/log',
+    gate: 'none',
+    reason: 'location log gate arrives with the locations stage',
+  },
+  {
+    key: 'PATCH /api/notifications/read-all',
+    gate: 'none',
+    reason: 'caregiver read-all is refused inline until notifications semantics stage',
+  },
+  // Not caregiver-writable: elders only, or caregivers refused inline.
+  {
+    key: 'PUT /api/elders/:elderId/home-address',
+    gate: 'none',
+    reason: 'elder-only route (requireRole elder)',
+  },
+  {
+    key: 'POST /api/checkins',
+    gate: 'none',
+    reason: 'caregivers refused inline with CAREGIVER_CHECKIN_NOT_PERMITTED',
+  },
+];
+
+// DEMO-2 / DEMO-4 caregiver-reachable writes: scope exceptions (files untouched).
+export const OUT_OF_SCOPE_CAREGIVER_WRITES = [
+  'POST /api/family/link-request',
+  'PUT /api/family/permissions',
+  'PATCH /api/emergency/:eventId',
+  'POST /api/elders/:elderId/emergency-contacts',
+  'PUT /api/elders/:elderId/emergency-contacts/order',
+  'DELETE /api/elders/:elderId/emergency-contacts/:contactId',
+];
+
+test('gate phase constant matches whether verifyAccessToken exposes client_type', () => {
+  const token = signAccessFixture({ userId: CAREGIVER, role: 'family', clientType: 'web' });
+  const claims = verifyAccessToken(token, TEST_ACCESS_SECRET);
+  const carriesClientType = Object.hasOwn(claims, 'client_type');
+  assert.equal(
+    GATE_PHASE,
+    carriesClientType ? 'client-type' : 'pre-client-type',
+    'GATE_PHASE is out of sync with src/infra/jwt.js'
+  );
+});
+
+test('inventory: every non-GET DEMO-3 route is classified and gate placement is correct', async () => {
+  const routes = (await collectRoutes()).filter((r) => r.method !== 'GET');
+  const keys = routes.map((r) => `${r.method} ${r.path}`).sort();
+  assert.deepEqual(keys, NON_GET_ROUTES.map((r) => r.key).sort());
+
+  for (const spec of NON_GET_ROUTES) {
+    const route = routes.find((r) => `${r.method} ${r.path}` === spec.key);
+    const gateIndex = route.chain.indexOf(GATE);
+    if (spec.gate === 'chain') {
+      // [role check, gate, ...]: the gate is the first route-level middleware
+      // after the role check, before any lookup, consent or validation.
+      assert.equal(gateIndex, 1, `${spec.key}: gate must directly follow the role check`);
+    } else {
+      assert.equal(
+        gateIndex,
+        -1,
+        `${spec.key}: listed as ungated but has the gate (${spec.reason})`
+      );
+    }
+  }
+});
+
+test('scope exceptions: DEMO-2/4 caregiver writes are listed and not claimed as gated', async () => {
+  for (const key of OUT_OF_SCOPE_CAREGIVER_WRITES) {
+    assert.ok(!NON_GET_ROUTES.some((r) => r.key === key), `${key} must not be classified as gated`);
+  }
+  assert.equal(OUT_OF_SCOPE_CAREGIVER_WRITES.length, 6);
+});
+
+const GATED_CHAIN_REQUESTS = NON_GET_ROUTES.filter((r) => r.gate === 'chain').map((r) => {
+  const [method, template] = r.key.split(' ');
+  const path = template
+    .replace(':reminderId', THING)
+    .replace(':hospitalId', THING)
+    .replace(':elderId', ELDER)
+    .replace(':id', THING);
+  const body = method === 'DELETE' ? undefined : { elder_id: ELDER, user_id: ELDER };
+  return { method, path, body, key: r.key };
+});
+
+test('pre-client-type baseline: every family fixture is refused by the gate; claims and forged inputs change nothing', async () => {
+  assert.equal(GATE_PHASE, 'pre-client-type');
+  await withApp(async (call) => {
+    for (const [name, fixture] of Object.entries(FAMILY_FIXTURES)) {
+      for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
+        const forged = name === 'family-forged';
+        const response = await call(method, path, {
+          fixture,
+          headers: forged ? FORGED_HEADERS : {},
+          body: forged && body ? { ...body, client: 'mobile', client_type: 'mobile' } : body,
+        });
+        assert.equal(response.status, 403, `${name} ${key}`);
+        assert.equal(
+          response.payload.error.code,
+          'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
+          `${name} ${key}`
+        );
+      }
+    }
+  });
+});
+
+test('pre-client-type baseline: an unknown client_type claim is ignored and behaves as legacy', async () => {
+  assert.equal(GATE_PHASE, 'pre-client-type');
+  await withApp(async (call) => {
+    const token = signAccessFixture({ userId: CAREGIVER, role: 'family', clientType: 'desktop' });
+    const response = await call('POST', '/api/appointments', { token, body: { elder_id: ELDER } });
+    assert.equal(response.status, 403);
+    assert.equal(response.payload.error.code, 'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE');
+  });
+});
+
+test('baseline: elder and admin callers are refused before the gate on caregiver-only routes', async () => {
+  await withApp(async (call) => {
+    for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
+      if (key.includes('log-dose')) continue; // elders may log doses
+      const elder = await call(method, path, { fixture: { userId: ELDER, role: 'elder' }, body });
+      assert.equal(elder.status, 403, `elder ${key}`);
+      assert.equal(elder.payload.error.code, 'FORBIDDEN', `elder ${key}`);
+      const admin = await call(method, path, { fixture: { userId: ADMIN, role: 'admin' }, body });
+      assert.equal(admin.status, 403, `admin ${key}`);
+      assert.equal(admin.payload.error.code, 'FORBIDDEN', `admin ${key}`);
+    }
+  });
+});
+
+test('baseline: inline-refused routes keep their current codes', async () => {
+  await withApp(async (call) => {
+    const family = { userId: CAREGIVER, role: 'family' };
+    const checkin = await call('POST', '/api/checkins', {
+      fixture: family,
+      body: { user_id: ELDER, mood: 'happy' },
+    });
+    assert.equal(checkin.status, 403);
+    assert.equal(checkin.payload.error.code, 'CAREGIVER_CHECKIN_NOT_PERMITTED');
+
+    const readAll = await call('PATCH', '/api/notifications/read-all', {
+      fixture: family,
+      body: { elder_id: ELDER },
+    });
+    assert.equal(readAll.status, 403);
+    assert.equal(readAll.payload.error.code, 'CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED');
+
+    const homeAddress = await call('PUT', `/api/elders/${ELDER}/home-address`, {
+      fixture: family,
+      body: {},
+    });
+    assert.equal(homeAddress.status, 403);
+    assert.equal(homeAddress.payload.error.code, 'FORBIDDEN');
+  });
+});
+
+test('baseline: scan-box is not gated yet (reaches elder-id validation)', async () => {
+  await withApp(async (call) => {
+    const response = await call('POST', '/api/reminders/scan-box', {
+      fixture: FAMILY_FIXTURES['family-web'],
+    });
+    assert.equal(response.status, 400);
+    assert.equal(response.payload.error.code, 'INVALID_ELDER_ID');
+  });
+});
+
+test('createApp stays importable with default routers (used by the inventory helper)', () => {
+  assert.equal(typeof createApp, 'function');
+  assert.notEqual(OTHER_ELDER, ELDER);
+});
