@@ -20,6 +20,7 @@ import { createAppointmentsRouter } from './features/appointments/appointments-r
 import { createCheckinsRouter } from './routes/checkins.js';
 import { createHospitalsRouter } from './features/hospitals/hospitals-routes.js';
 
+import { createMedicalCardRouter } from './features/medical-card/medical-card-routes.js';
 import { createEldersRouter } from './routes/elders.js';
 import locationsRouter from './routes/locations.js';
 import notificationsRouter from './routes/notifications.js';
@@ -38,6 +39,7 @@ export function createApp({
   appointmentsRouter = createAppointmentsRouter({ socket }),
   checkinsRouter = createCheckinsRouter({ socket }),
   hospitalsRouter = createHospitalsRouter({ socket }),
+  medicalCardRouter = createMedicalCardRouter(),
   eldersRouter = createEldersRouter(),
 } = {}) {
   const app = express();
@@ -76,6 +78,7 @@ export function createApp({
   app.use('/api/appointments', appointmentsRouter);
   app.use('/api/checkins', checkinsRouter);
   app.use('/api/hospitals', hospitalsRouter);
+  app.use('/api/elders', medicalCardRouter);
   app.use('/api/elders', eldersRouter);
   app.use('/api/locations', locationsRouter);
   app.use('/api/notifications', notificationsRouter);

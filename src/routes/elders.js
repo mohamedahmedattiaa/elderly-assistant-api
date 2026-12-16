@@ -5,12 +5,7 @@ import { assertUuid } from '../utils/validate.js';
 import { getWeeklyReportData } from '../features/reports/weekly-report.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error-handler.js';
-import {
-  blockAdmin,
-  requireConsent,
-  requireRole,
-  requireMobileClientAuthorization,
-} from '../middleware/rbac.js';
+import { blockAdmin, requireConsent, requireRole } from '../middleware/rbac.js';
 
 export function createEldersRouter({ query = defaultQuery } = {}) {
   const router = express.Router();
@@ -18,90 +13,6 @@ export function createEldersRouter({ query = defaultQuery } = {}) {
   // All elder routes require authentication.
   // Admin accounts are not allowed to access these endpoints.
   router.use(requireAuth, blockAdmin);
-
-  // GET Medical Card
-  // Elder can access their own card.
-  // Family requires an approved link.
-  router.get('/:elderId/medical-card', requireConsent('read_only'), async (req, res, next) => {
-    try {
-      const { elderId } = req.params;
-
-      const elderResult = await query(
-        `SELECT
-           user_id,
-           name,
-           blood_type,
-           emergency_notes,
-           medical_updated_at,
-           medical_updated_by
-         FROM elder_user
-         WHERE user_id = $1`,
-        [elderId]
-      );
-
-      if (!elderResult.rowCount) {
-        throw new AppError(404, 'ELDER_NOT_FOUND', 'المسن غير موجود', 'Elder not found');
-      }
-
-      const [allergies, conditions, doctors] = await Promise.all([
-        query(
-          `SELECT allergy_id, allergy_name, severity
-           FROM elder_allergy
-           WHERE user_id = $1`,
-          [elderId]
-        ),
-        query(
-          `SELECT condition_id, condition_name
-           FROM elder_chronic_condition
-           WHERE user_id = $1`,
-          [elderId]
-        ),
-        query(
-          `SELECT doctor_id, doctor_name, doctor_specialty,
-                  doctor_phone, is_primary
-           FROM treating_doctor
-           WHERE user_id = $1
-           ORDER BY is_primary DESC, doctor_name`,
-          [elderId]
-        ),
-      ]);
-
-      const primaryDoctor = doctors.rows.find((doctor) => doctor.is_primary) ?? null;
-
-      const card = elderResult.rows[0];
-
-      return res.json({
-        elder_id: card.user_id,
-        blood_type: card.blood_type,
-        allergies: allergies.rows.map((row) => row.allergy_name),
-        chronic_conditions: conditions.rows.map((row) => row.condition_name),
-        doctor_name: primaryDoctor?.doctor_name ?? null,
-        doctor_specialty: primaryDoctor?.doctor_specialty ?? null,
-        doctor_phone: primaryDoctor?.doctor_phone ?? null,
-        emergency_notes: card.emergency_notes,
-        updated_at: card.medical_updated_at,
-        updated_by_name: card.medical_updated_by,
-      });
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  // Writes remain disabled until mobile authorization and allergy severity are defined.
-  router.put(
-    '/:elderId/medical-card',
-    requireRole('family'),
-    requireMobileClientAuthorization,
-    (_req, _res, next) =>
-      next(
-        new AppError(
-          503,
-          'MEDICAL_CARD_UPDATE_UNAVAILABLE',
-          'تحديث البطاقة الطبية غير متاح حتى تحديد دلالة شدة الحساسية',
-          'Medical card updates are unavailable until allergy severity semantics are defined'
-        )
-      )
-  );
 
   // GET Home Address
   // Family requires approved link and share_location permission.

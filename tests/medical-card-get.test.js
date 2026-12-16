@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createApp } from '../src/app.js';
-import { createEldersRouter } from '../src/routes/elders.js';
+import { createMedicalCardRouter } from '../src/features/medical-card/medical-card-routes.js';
 import { createJwtTokenProvider } from '../src/infra/jwt.js';
 
 const ELDER_ID = '10000000-0000-4000-8000-000000000001';
@@ -68,7 +68,7 @@ async function withApp(query, fn) {
     accessSecret: secret,
     refreshSecret: 'medical-card-get-test-refresh-123456',
   });
-  const app = createApp({ eldersRouter: createEldersRouter({ query }) });
+  const app = createApp({ medicalCardRouter: createMedicalCardRouter({ query }) });
   const server = app.listen(0, '127.0.0.1');
   try {
     await new Promise((resolve) => server.once('listening', resolve));
