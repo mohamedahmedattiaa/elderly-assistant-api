@@ -1302,4 +1302,37 @@ describe('DEMO-4: Review hardening (recovery, Redis resilience, consent, duplica
       (err) => err.status === 404 && err.code === 'CAREGIVER_NOT_FOUND'
     );
   });
+
+  it('keeps processEscalationStep idempotent on stalled-job redelivery or multi-worker race', async () => {
+    const harness = createSosTestHarness();
+    const created = await harness.service.triggerSos({ elderId: harness.ids.elderId });
+
+    // Advance 1 -> 2
+    const step2Job = { eventId: created.event_id, fromPriority: 1 };
+    const firstStep2 = await harness.service.processEscalationStep(step2Job);
+    assert.equal(firstStep2.skipped, false);
+    assert.equal(firstStep2.to_priority, 2);
+
+    const actionsAfterStep2 = harness.actions.length;
+    const socketsAfterStep2 = harness.socket.emitted.length;
+
+    // Duplicate/stalled redelivery of { eventId, fromPriority: 1 } skips cleanly
+    const redeliveredStep2 = await harness.service.processEscalationStep(step2Job);
+    assert.deepEqual(redeliveredStep2, { skipped: true, reason: 'already_escalated' });
+    assert.equal(harness.actions.length, actionsAfterStep2);
+    assert.equal(harness.socket.emitted.length, socketsAfterStep2);
+
+    // Advance 2 -> 3 -> exhausted
+    await harness.service.processEscalationStep({ eventId: created.event_id, fromPriority: 2 });
+    const exhaustJob = { eventId: created.event_id, fromPriority: 3 };
+    const firstExhaust = await harness.service.processEscalationStep(exhaustJob);
+    assert.equal(firstExhaust.exhausted, true);
+
+    const socketsAfterExhaust = harness.socket.emitted.length;
+
+    // Duplicate/stalled redelivery of final exhausted job skips cleanly
+    const redeliveredExhaust = await harness.service.processEscalationStep(exhaustJob);
+    assert.deepEqual(redeliveredExhaust, { skipped: true, reason: 'step_already_processed' });
+    assert.equal(harness.socket.emitted.length, socketsAfterExhaust);
+  });
 });

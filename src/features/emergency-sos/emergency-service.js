@@ -236,6 +236,21 @@ export function createEmergencyService({
           return { skipped: true, reason: event?.status || 'not_found' };
         }
 
+        const existingActions = await repo.listActionsForEvent(eventId, client);
+        const minPriority = fromPriority ?? 0;
+
+        if (existingActions.some((a) => a.priority_step > minPriority)) {
+          return { skipped: true, reason: 'already_escalated' };
+        }
+
+        if (
+          fromPriority != null &&
+          existingActions.some((a) => a.priority_step === fromPriority) &&
+          !existingActions.some((a) => a.priority_step === fromPriority && a.status === 'sent')
+        ) {
+          return { skipped: true, reason: 'step_already_processed' };
+        }
+
         if (fromPriority != null) {
           await repo.markStepActionsNoAnswer(client, { eventId, priorityStep: fromPriority });
         }
@@ -247,7 +262,6 @@ export function createEmergencyService({
         );
         const approvedSet = new Set(approvedCaregiverIds);
 
-        const minPriority = fromPriority ?? 0;
         const nextContact = contacts.find((c) => c.priority_order > minPriority) || null;
 
         if (!nextContact) {
