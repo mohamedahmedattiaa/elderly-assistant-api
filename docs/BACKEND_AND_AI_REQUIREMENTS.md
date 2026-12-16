@@ -435,6 +435,8 @@ Powers `SafeLocationScreen` (Caregiver Mobile R/W saved home coordinates — **z
 }
 ```
 
+> **Implementation note (DEMO-3).** The code differs from the sketch above: `GET` returns `{ "home": { ... } }` and requires `share_location` consent for caregivers, and `PUT` is **elder-only** for the elder's own id (caregivers cannot write). `PUT` accepts partial updates; `null` clears a field; latitude and longitude must be sent together (`INVALID_HOME_COORDINATES`); an empty update returns `NO_FIELDS_TO_UPDATE`. This discrepancy with the contract is an open owner decision.
+
 #### `POST /api/locations/log`
 - **Privacy Constraint:** Strictly foreground-only (`context`: `"hospital_search"` | `"way_home"` | `"sos"`). Continuous background GPS tracking and safe-zone geofencing are out of scope.
 - **Request:** `{ "user_id": "elder_nadia", "lat": 30.0842, "lng": 31.3185, "context": "way_home" }`

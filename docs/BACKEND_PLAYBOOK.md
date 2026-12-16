@@ -154,6 +154,8 @@ src/
 - `POST /api/locations/log` — `{ user_id, lat, lng, context }` (foreground-only: `hospital_search`, `way_home`, `sos`).
 - `GET /api/way-home/route?origin_lat=&origin_lng=&dest_lat=&dest_lng=&mode=walking` — server-side Google Directions API (`language=ar`) returning `{ distance_meters, duration_minutes, polyline[], steps[] }`.
 
+> **Implementation status (DEMO-3, Revision 6).** Features live under `src/features/<feature>/`. Caregiver writes of DEMO-3 routes require a mobile client: login accepts `client_type` (`mobile`/`web`, default `mobile`; legacy tokens count as mobile; self-declared, not device proof) and a `web` family token gets 403 `WEB_PORTAL_READ_ONLY`. Not yet gated (DEMO-2/DEMO-4): `POST /api/family/link-request`, `PUT /api/family/permissions`, `PATCH /api/emergency/:eventId`, emergency-contact POST / PUT order / DELETE. `Idempotency-Key` is optional and applies to POST creation routes only. Home address: `GET` returns `{ home }`, `PUT` is elder-only and partial (differs from 5.6). Caregiver notifications: elder-wide rows plus their own; `read-all` marks only their own. Hospital phones use stricter Egyptian validation. Medical-card PUT is implemented (explicit `null` rejected). The weekly PDF does not embed an Arabic font (not added by decision). See `DEMO_3_REVIEW_TRACKER.md` section 0.
+
 ### 5.7 Check-Ins, Weekly Report & Notifications
 - `POST /api/checkins` — `{ user_id, mood, took_medicines, drank_water, moved_today, created_at }` → emits `elder_status_update`.
 - `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf` — 7-day adherence %, delta vs last week, daily breakdown, hydration avg, active days.
