@@ -37,6 +37,21 @@ export function requireRole(...allowedRoles) {
   };
 }
 
+export function requireMobileClientAuthorization(req, _res, next) {
+  if (req.user?.role !== 'family') {
+    return next();
+  }
+
+  return next(
+    new AppError(
+      403,
+      'MOBILE_CLIENT_AUTHORIZATION_UNAVAILABLE',
+      'تعذر التحقق من أن الطلب صادر من تطبيق الهاتف المحمول',
+      'Mobile client authorization is unavailable'
+    )
+  );
+}
+
 export function blockAdmin(req, _res, next) {
   const policy = ACCESS[req.user?.role];
   if (policy && !policy.allowPrivateData) {
