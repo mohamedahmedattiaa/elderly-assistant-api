@@ -1,4 +1,4 @@
-﻿import { pool } from '../../infra/db.js';
+import { pool } from '../../infra/db.js';
 
 export async function listRemindersForDate(elderId, date, client = pool) {
   const result = await client.query(
