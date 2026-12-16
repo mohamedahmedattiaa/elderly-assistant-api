@@ -50,12 +50,8 @@ const NON_GET_ROUTES = [
   { key: 'PUT /api/hospitals/:hospitalId', gate: 'chain' },
   { key: 'DELETE /api/hospitals/:hospitalId', gate: 'chain' },
   { key: 'PUT /api/elders/:elderId/medical-card', gate: 'chain' },
+  { key: 'POST /api/reminders/scan-box', gate: 'chain' },
   // Named exceptions (not yet gated at route level).
-  {
-    key: 'POST /api/reminders/scan-box',
-    gate: 'none',
-    reason: 'scan-box gate arrives with the reminders slice stage',
-  },
   {
     key: 'POST /api/locations/log',
     gate: 'none',
@@ -234,13 +230,19 @@ test('baseline: inline-refused routes keep their current codes', async () => {
   });
 });
 
-test('baseline: scan-box is not gated yet (reaches elder-id validation)', async () => {
+test('scan-box is gated: web is refused, mobile reaches elder-id validation', async () => {
   await withApp(async (call) => {
-    const response = await call('POST', '/api/reminders/scan-box', {
+    const web = await call('POST', '/api/reminders/scan-box', {
       fixture: FAMILY_FIXTURES['family-web'],
     });
-    assert.equal(response.status, 400);
-    assert.equal(response.payload.error.code, 'INVALID_ELDER_ID');
+    assert.equal(web.status, 403);
+    assert.equal(web.payload.error.code, 'WEB_PORTAL_READ_ONLY');
+
+    const mobile = await call('POST', '/api/reminders/scan-box', {
+      fixture: FAMILY_FIXTURES['family-mobile'],
+    });
+    assert.equal(mobile.status, 400);
+    assert.equal(mobile.payload.error.code, 'INVALID_ELDER_ID');
   });
 });
 

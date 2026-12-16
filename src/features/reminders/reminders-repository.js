@@ -205,3 +205,17 @@ export async function setRemainingPills(reminderId, elderId, remainingPills, cli
 
   return result.rows[0] || null;
 }
+
+export async function findMedicationRecipients(elderId, client = pool) {
+  const result = await client.query(
+    `SELECT caregiver_id
+     FROM elder_caregiver_link
+     WHERE user_id = $1
+       AND consent_status = 'approved'
+       AND share_meds = true
+       AND caregiver_med_notifs = true`,
+    [elderId]
+  );
+
+  return result.rows;
+}

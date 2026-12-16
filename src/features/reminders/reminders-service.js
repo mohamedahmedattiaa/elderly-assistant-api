@@ -1,10 +1,40 @@
 import { withTransaction } from '../../infra/db.js';
+import { createNoopSocketGateway } from '../../infra/socket.js';
 import { AppError } from '../../middleware/error-handler.js';
 
 import * as repository from './reminders-repository.js';
 
-export function createRemindersService({ repo = repository, transaction = withTransaction } = {}) {
+export function createRemindersService({
+  repo = repository,
+  transaction = withTransaction,
+  socket = createNoopSocketGateway(),
+} = {}) {
   return {
+    // Fan a reminder event out to the elder and to every approved caregiver who
+    // shares medications and wants medication notifications. Call after commit;
+    // a socket failure never fails the request.
+    async publish(elderId, eventName, payload) {
+      try {
+        socket.toElder(elderId, eventName, payload);
+      } catch (error) {
+        console.error('[reminders] Socket notification failed:', error.message);
+      }
+
+      try {
+        const recipients = await repo.findMedicationRecipients(elderId);
+
+        for (const row of recipients) {
+          try {
+            socket.toCaregiver(row.caregiver_id, eventName, payload);
+          } catch (error) {
+            console.error('[reminders] Caregiver socket notification failed:', error.message);
+          }
+        }
+      } catch (error) {
+        console.error('[reminders] Caregiver lookup failed:', error.message);
+      }
+    },
+
     getReminders(elderId, date) {
       return repo.listRemindersForDate(elderId, date);
     },
@@ -106,15 +136,3 @@ export function createRemindersService({ repo = repository, transaction = withTr
     },
   };
 }
-
-const remindersService = createRemindersService();
-
-export const {
-  getReminders,
-  getReminderElder,
-  addReminder,
-  editReminder,
-  removeReminder,
-  logDose,
-  refillMedication,
-} = remindersService;
