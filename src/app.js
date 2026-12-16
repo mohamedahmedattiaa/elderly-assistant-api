@@ -26,7 +26,7 @@ import {
   createHomeAddressRouter,
   createLocationsRouter,
 } from './features/locations/locations-routes.js';
-import notificationsRouter from './routes/notifications.js';
+import { createNotificationsRouter } from './features/notifications/notifications-routes.js';
 import wayHomeRouter from './routes/way-home.js';
 
 export function createApp({
@@ -45,6 +45,7 @@ export function createApp({
   medicalCardRouter = createMedicalCardRouter(),
   reportsRouter = createReportsRouter(),
   locationsRouter = createLocationsRouter(),
+  notificationsRouter = createNotificationsRouter(),
   homeAddressRouter = createHomeAddressRouter(),
 } = {}) {
   const app = express();
