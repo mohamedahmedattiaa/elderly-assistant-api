@@ -28,6 +28,61 @@ const locationSchema = z.object({
   context: z.enum(Object.keys(CONTEXT_MAPPING)),
 });
 
+const homeLatitude = z.number().finite().min(-90).max(90);
+const homeLongitude = z.number().finite().min(-180).max(180);
+
+const homeError = (code, messageAr, messageEn) => new AppError(400, code, messageAr, messageEn);
+
+// PUT /api/elders/:elderId/home-address. A partial update: any subset of the
+// three fields may be sent; an omitted field is left untouched and an explicit
+// null clears it (as the contract has always allowed). Latitude and longitude
+// are only meaningful as a pair, so they must be sent together.
+export function parseHomeAddressInput(body) {
+  const input = body && typeof body === 'object' ? body : {};
+  const { home_address: address, home_latitude: lat, home_longitude: lng } = input;
+  const has = (key) => Object.hasOwn(input, key) && input[key] !== undefined;
+
+  if (!has('home_address') && !has('home_latitude') && !has('home_longitude')) {
+    throw homeError(
+      'NO_FIELDS_TO_UPDATE',
+      'لا توجد بيانات لتحديثها',
+      'Send at least one of home_address, home_latitude, home_longitude'
+    );
+  }
+
+  if (
+    has('home_address') &&
+    address !== null &&
+    (typeof address !== 'string' || address.length > 255)
+  ) {
+    throw homeError('INVALID_HOME_ADDRESS', 'عنوان المنزل غير صالح', 'Invalid home address');
+  }
+
+  if (has('home_latitude') && lat !== null && !homeLatitude.safeParse(lat).success) {
+    throw homeError('INVALID_HOME_LATITUDE', 'خط عرض المنزل غير صالح', 'Invalid home latitude');
+  }
+
+  if (has('home_longitude') && lng !== null && !homeLongitude.safeParse(lng).success) {
+    throw homeError('INVALID_HOME_LONGITUDE', 'خط طول المنزل غير صالح', 'Invalid home longitude');
+  }
+
+  if (has('home_latitude') !== has('home_longitude')) {
+    throw homeError(
+      'INVALID_HOME_COORDINATES',
+      'يجب إرسال خط العرض وخط الطول معًا',
+      'home_latitude and home_longitude must be sent together'
+    );
+  }
+
+  const update = {};
+  if (has('home_address')) update.home_address = address;
+  if (has('home_latitude')) {
+    update.home_latitude = lat;
+    update.home_longitude = lng;
+  }
+  return update;
+}
+
 // Returns { lat, lng, context, databaseContext } or throws INVALID_LOCATION_DATA.
 export function parseLocationInput(body) {
   const parsed = locationSchema.safeParse(body ?? {});

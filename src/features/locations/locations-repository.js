@@ -8,6 +8,36 @@ export function createLocationsRepository({ query = defaultQuery } = {}) {
       return result.rows.length > 0;
     },
 
+    async findHomeAddress(elderId) {
+      const result = await query(
+        `SELECT user_id, home_address, home_latitude, home_longitude
+         FROM elder_user
+         WHERE user_id = $1`,
+        [elderId]
+      );
+
+      return result.rows[0] || null;
+    },
+
+    // Updates only the supplied columns; the column names come from a fixed list.
+    async updateHomeAddress(elderId, update) {
+      const columns = ['home_address', 'home_latitude', 'home_longitude'].filter((column) =>
+        Object.hasOwn(update, column)
+      );
+      const assignments = columns.map((column, index) => `${column} = $${index + 1}`);
+      const values = columns.map((column) => update[column]);
+
+      const result = await query(
+        `UPDATE elder_user
+         SET ${assignments.join(', ')}
+         WHERE user_id = $${values.length + 1}
+         RETURNING user_id, home_address, home_latitude, home_longitude`,
+        [...values, elderId]
+      );
+
+      return result.rows[0] || null;
+    },
+
     async insertLocation({ elderId, lat, lng, databaseContext }) {
       const result = await query(
         `INSERT INTO location_log (

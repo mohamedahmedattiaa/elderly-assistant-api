@@ -15,6 +15,8 @@ import { redis, connectRedis } from '../src/infra/redis.js';
 import { createApp } from '../src/app.js';
 import { createJwtTokenProvider } from '../src/infra/jwt.js';
 import { createRemindersService } from '../src/features/reminders/reminders-service.js';
+import { createLocationsRepository } from '../src/features/locations/locations-repository.js';
+import { createLocationsService } from '../src/features/locations/locations-service.js';
 import { createMedicalCardRepository } from '../src/features/medical-card/medical-card-repository.js';
 import { createMedicalCardService } from '../src/features/medical-card/medical-card-service.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
@@ -442,6 +444,52 @@ test('[postgres] medical card PUT runs the real SQL inside a rolled-back transac
   }
 
   assert.deepEqual(await snapshot((sql, params) => pool.query(sql, params)), before);
+});
+
+test('[postgres] home address GET shape and partial PUT run real SQL (rolled back)', async (t) => {
+  if (!dbReady) return t.skip('PostgreSQL / seed data unavailable');
+
+  const run = async (client, sql, params) => client.query(sql, params);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const service = createLocationsService({
+      repo: createLocationsRepository({ query: (sql, params) => run(client, sql, params) }),
+    });
+    const original = (await service.getHomeAddress(elder.user_id)).home;
+    assert.deepEqual(Object.keys(original), [
+      'user_id',
+      'home_address',
+      'home_latitude',
+      'home_longitude',
+    ]);
+
+    // Address only: coordinates untouched.
+    const addressOnly = await service.updateHomeAddress(elder.user_id, { home_address: 'Temp St' });
+    assert.equal(addressOnly.home.home_address, 'Temp St');
+    assert.equal(addressOnly.home.home_latitude, original.home_latitude);
+    assert.equal(addressOnly.home.home_longitude, original.home_longitude);
+
+    // Coordinates only: address untouched.
+    const coordinates = await service.updateHomeAddress(elder.user_id, {
+      home_latitude: 30.5,
+      home_longitude: 31.5,
+    });
+    assert.equal(coordinates.home.home_address, 'Temp St');
+    assert.equal(coordinates.home.home_latitude, 30.5);
+    assert.equal(coordinates.home.home_longitude, 31.5);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+
+  const after = (
+    await pool.query(
+      'SELECT home_address, home_latitude, home_longitude FROM elder_user WHERE user_id = $1',
+      [elder.user_id]
+    )
+  ).rows[0];
+  assert.equal(after.home_address === 'Temp St', false, 'nothing was persisted');
 });
 
 test('[redis] DEMO-2 idempotency middleware replays and rejects reuse with the real store', async (t) => {

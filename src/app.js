@@ -22,8 +22,10 @@ import { createHospitalsRouter } from './features/hospitals/hospitals-routes.js'
 
 import { createMedicalCardRouter } from './features/medical-card/medical-card-routes.js';
 import { createReportsRouter } from './features/reports/reports-routes.js';
-import { createEldersRouter } from './routes/elders.js';
-import { createLocationsRouter } from './features/locations/locations-routes.js';
+import {
+  createHomeAddressRouter,
+  createLocationsRouter,
+} from './features/locations/locations-routes.js';
 import notificationsRouter from './routes/notifications.js';
 import wayHomeRouter from './routes/way-home.js';
 
@@ -43,7 +45,7 @@ export function createApp({
   medicalCardRouter = createMedicalCardRouter(),
   reportsRouter = createReportsRouter(),
   locationsRouter = createLocationsRouter(),
-  eldersRouter = createEldersRouter(),
+  homeAddressRouter = createHomeAddressRouter(),
 } = {}) {
   const app = express();
 
@@ -83,7 +85,7 @@ export function createApp({
   app.use('/api/hospitals', hospitalsRouter);
   app.use('/api/elders', medicalCardRouter);
   app.use('/api/elders', reportsRouter);
-  app.use('/api/elders', eldersRouter);
+  app.use('/api/elders', homeAddressRouter);
   app.use('/api/locations', locationsRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/way-home', wayHomeRouter);

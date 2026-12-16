@@ -42,4 +42,29 @@ export function createLocationsRouter({
   return router;
 }
 
+// Mounted on /api/elders after the other elder routers. GET keeps its
+// { home: {...} } response and share_location consent; PUT stays elder-only.
+export function createHomeAddressRouter({
+  query = defaultQuery,
+  repo = createLocationsRepository({ query }),
+  service = createLocationsService({ repo }),
+  controller = createLocationsController({ service }),
+  authMiddleware = requireAuth,
+} = {}) {
+  const router = express.Router();
+
+  router.use(authMiddleware, blockAdmin);
+
+  router.get('/:elderId/home-address', requireConsent('share_location'), controller.getHomeAddress);
+
+  router.put(
+    '/:elderId/home-address',
+    requireRole('elder'),
+    controller.requireOwnHomeAddress,
+    controller.updateHomeAddress
+  );
+
+  return router;
+}
+
 export default createLocationsRouter;

@@ -46,7 +46,7 @@ test('route inventory: DEMO-3 routes are exactly the expected set', async () => 
 test('route inventory: /api/elders mounts DEMO-4 contacts before DEMO-3 routes', () => {
   const source = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
   const contacts = source.indexOf("app.use('/api/elders', emergencyContactsRouter)");
-  const medical = source.search(/app\.use\('\/api\/elders', (eldersRouter|medicalCardRouter)/);
+  const medical = source.search(/app\.use\('\/api\/elders', medicalCardRouter/);
   assert.ok(contacts > 0, 'DEMO-4 contacts mount present');
   assert.ok(medical > contacts, 'DEMO-3 /api/elders router mounts after DEMO-4 contacts');
 });
