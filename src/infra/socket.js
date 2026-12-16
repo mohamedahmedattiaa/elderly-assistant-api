@@ -1,4 +1,6 @@
 import { Server } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { Emitter } from '@socket.io/redis-emitter';
 import { ALLOWED_EVENT_SET, EVENTS } from './events.js';
 
 export function resolveUserRoom(user) {
@@ -47,11 +49,18 @@ export function createNoopSocketGateway() {
   };
 }
 
-export function createSocketGateway(httpServer, { verifyToken, corsOrigin = '*' }) {
+export function createSocketGateway(
+  httpServer,
+  { verifyToken, corsOrigin = '*', pubClient = null, subClient = null }
+) {
   const io = new Server(httpServer, {
     cors: { origin: corsOrigin },
     transports: ['websocket', 'polling'],
   });
+
+  if (pubClient && subClient) {
+    io.adapter(createAdapter(pubClient, subClient));
+  }
 
   io.use((socket, next) => {
     const token = extractHandshakeToken(socket.handshake);
@@ -100,5 +109,26 @@ export function createSocketGateway(httpServer, { verifyToken, corsOrigin = '*' 
     async close() {
       await new Promise((resolve) => io.close(resolve));
     },
+  };
+}
+
+export function createRedisSocketEmitter(redisClient) {
+  const emitter = new Emitter(redisClient);
+
+  return {
+    io: null,
+    toElder(elderId, event, payload) {
+      assertAllowedEvent(event);
+      emitter.to(`elder:${elderId}`).emit(event, payload);
+    },
+    toCaregiver(caregiverId, event, payload) {
+      assertAllowedEvent(event);
+      emitter.to(`caregiver:${caregiverId}`).emit(event, payload);
+    },
+    toRoom(room, event, payload) {
+      assertAllowedEvent(event);
+      emitter.to(room).emit(event, payload);
+    },
+    async close() {},
   };
 }

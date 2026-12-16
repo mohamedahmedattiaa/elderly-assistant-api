@@ -5,12 +5,23 @@ import { normalizePhoneMiddleware } from './middleware/normalize-phone.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './features/auth/auth-routes.js';
 import { createFamilyRouter } from './features/family/family-routes.js';
+import {
+  createDefaultEmergencyService,
+  createEmergencyContactsRouter,
+  createEmergencyRouter,
+} from './features/emergency-sos/emergency-routes.js';
+import { createNoopSosQueue, DEFAULT_ESCALATION_DELAY_MS } from './infra/jobs/sos-queue.js';
 import { createNoopSocketGateway } from './infra/socket.js';
 
 export function createApp({
   socket = createNoopSocketGateway(),
+  sosQueue = createNoopSosQueue(),
+  escalationDelayMs = DEFAULT_ESCALATION_DELAY_MS,
+  emergencyService = createDefaultEmergencyService({ socket, sosQueue, escalationDelayMs }),
   authRouter = createAuthRouter(),
   familyRouter = createFamilyRouter({ socket }),
+  emergencyRouter = createEmergencyRouter({ service: emergencyService }),
+  emergencyContactsRouter = createEmergencyContactsRouter({ service: emergencyService }),
 } = {}) {
   const app = express();
 
@@ -29,6 +40,8 @@ export function createApp({
 
   app.use('/api/auth', authRouter);
   app.use('/api/family', familyRouter);
+  app.use('/api/emergency', emergencyRouter);
+  app.use('/api/elders', emergencyContactsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
