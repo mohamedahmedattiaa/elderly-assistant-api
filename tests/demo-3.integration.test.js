@@ -15,6 +15,8 @@ import { redis, connectRedis } from '../src/infra/redis.js';
 import { createApp } from '../src/app.js';
 import { createJwtTokenProvider } from '../src/infra/jwt.js';
 import { createRemindersService } from '../src/features/reminders/reminders-service.js';
+import { createMedicalCardRepository } from '../src/features/medical-card/medical-card-repository.js';
+import { createMedicalCardService } from '../src/features/medical-card/medical-card-service.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 
@@ -321,11 +323,110 @@ test('[postgres] client_type gate: web is refused first; mobile and legacy reach
     const linked = await postHospital(as(link.caregiver_id, clientType));
     assert.notEqual(linked.code, 'WEB_PORTAL_READ_ONLY');
     assert.ok(linked.status >= 400, 'incomplete body is rejected, no hospital created');
-    assert.equal(
-      (await putCard(as(link.caregiver_id, clientType))).code,
-      'MEDICAL_CARD_UPDATE_UNAVAILABLE'
-    );
+    // An empty body is a validation error: past the gate and consent, no write.
+    assert.equal((await putCard(as(link.caregiver_id, clientType))).code, 'VALIDATION_ERROR');
   }
+});
+
+test('[postgres] medical card PUT runs the real SQL inside a rolled-back transaction', async (t) => {
+  if (!dbReady) return t.skip('PostgreSQL / seed data unavailable');
+
+  const { rows } = await pool.query(
+    `SELECT caregiver_id, user_id FROM elder_caregiver_link
+     WHERE consent_status = 'approved' LIMIT 1`
+  );
+  if (!rows.length) return t.skip('no approved caregiver link in seed');
+  const link = rows[0];
+
+  const snapshot = async (run) => ({
+    elder: (
+      await run(
+        `SELECT blood_type, emergency_notes, medical_updated_at, medical_updated_by
+         FROM elder_user WHERE user_id = $1`,
+        [link.user_id]
+      )
+    ).rows,
+    allergies: (
+      await run(
+        `SELECT allergy_name, severity FROM elder_allergy WHERE user_id = $1 ORDER BY allergy_name`,
+        [link.user_id]
+      )
+    ).rows,
+    conditions: (
+      await run(
+        `SELECT condition_name FROM elder_chronic_condition WHERE user_id = $1 ORDER BY condition_name`,
+        [link.user_id]
+      )
+    ).rows,
+    doctors: (
+      await run(
+        `SELECT doctor_name, doctor_phone, is_primary FROM treating_doctor
+         WHERE user_id = $1 ORDER BY doctor_phone`,
+        [link.user_id]
+      )
+    ).rows,
+  });
+  const before = await snapshot((sql, params) => pool.query(sql, params));
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const run = (sql, params) => client.query(sql, params);
+    const service = createMedicalCardService({
+      repo: createMedicalCardRepository({ query: run }),
+      transaction: async (fn) => fn(client),
+    });
+    const body = {
+      blood_type: 'AB-',
+      allergies: [
+        'Penicillin',
+        { name: 'dust', severity: 'low' },
+        { name: 'DUST', severity: 'high' },
+      ],
+      chronic_conditions: ['Asthma', 'asthma'],
+      doctor_name: 'Dr Rollback',
+      doctor_specialty: 'GP',
+      doctor_phone: '+20 100 000 0000',
+      emergency_notes: 'temporary note',
+    };
+
+    const card = await service.updateMedicalCard(link.user_id, link.caregiver_id, body);
+    assert.equal(card.blood_type, 'AB-');
+    assert.deepEqual([...card.allergies].sort(), ['DUST', 'Penicillin']);
+    assert.deepEqual(card.chronic_conditions, ['asthma']);
+    assert.equal(card.doctor_name, 'Dr Rollback');
+    assert.equal(card.emergency_notes, 'temporary note');
+    assert.ok(card.updated_by_name, 'audit name comes from the caregiver row');
+
+    const inside = await snapshot(run);
+    assert.deepEqual(inside.allergies, [
+      { allergy_name: 'DUST', severity: 'high' },
+      { allergy_name: 'Penicillin', severity: 'mod' },
+    ]);
+
+    // A second update with the same doctor phone upserts; exactly one primary remains.
+    await service.updateMedicalCard(link.user_id, link.caregiver_id, {
+      doctor_name: 'Dr Rollback Renamed',
+      doctor_specialty: 'GP',
+      doctor_phone: '+20 100 000 0000',
+    });
+    const doctors = (await snapshot(run)).doctors;
+    assert.equal(doctors.filter((d) => d.is_primary).length, 1);
+    assert.equal(doctors.filter((d) => d.doctor_phone === '+20 100 000 0000').length, 1);
+
+    // [] clears allergies and conditions.
+    const cleared = await service.updateMedicalCard(link.user_id, link.caregiver_id, {
+      allergies: [],
+      chronic_conditions: [],
+    });
+    assert.deepEqual(cleared.allergies, []);
+    assert.deepEqual(cleared.chronic_conditions, []);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+
+  assert.deepEqual(await snapshot((sql, params) => pool.query(sql, params)), before);
 });
 
 test('[redis] DEMO-2 idempotency middleware replays and rejects reuse with the real store', async (t) => {

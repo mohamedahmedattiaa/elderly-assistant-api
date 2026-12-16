@@ -34,7 +34,9 @@ export function createMedicalCardRouter({
     '/:elderId/medical-card',
     requireRole('family'),
     requireMobileClientAuthorization,
-    controller.updateUnavailable
+    requireConsent('read_only'),
+    controller.validateUpdate,
+    controller.updateMedicalCard
   );
 
   return router;
