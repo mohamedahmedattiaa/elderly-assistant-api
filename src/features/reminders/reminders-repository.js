@@ -46,7 +46,6 @@ export async function findReminderForUpdate(client, reminderId, elderId) {
      FROM reminder
      WHERE reminder_id = $1
        AND user_id = $2
-       AND type = 'med'
      FOR UPDATE`,
     [reminderId, elderId]
   );

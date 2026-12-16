@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRemindersService } from '../src/features/reminders/reminders-service.js';
 
 function createHarness(initialReminder) {
-  let reminder = { ...initialReminder };
+  let reminder = initialReminder ? { ...initialReminder } : null;
   const notifications = [];
   const calls = [];
   let transactionCompleted = false;
@@ -54,6 +54,7 @@ test('logging a completed dose decrements pills once', async () => {
   const h = createHarness({
     reminder_id: 'r1',
     user_id: 'e1',
+    type: 'med',
     status: 'pending',
     remaining_pills: 10,
     title: 'Medicine',
@@ -73,6 +74,7 @@ test('repeating completed status does not decrement pills again', async () => {
   const h = createHarness({
     reminder_id: 'r1',
     user_id: 'e1',
+    type: 'med',
     status: 'completed',
     remaining_pills: 9,
     title: 'Medicine',
@@ -87,6 +89,7 @@ test('changing completed back to pending restores one pill', async () => {
   const h = createHarness({
     reminder_id: 'r1',
     user_id: 'e1',
+    type: 'med',
     status: 'completed',
     remaining_pills: 9,
     title: 'Medicine',
@@ -101,6 +104,7 @@ test('low stock creates a notification inside the transaction', async () => {
   const h = createHarness({
     reminder_id: 'r1',
     user_id: 'e1',
+    type: 'med',
     status: 'pending',
     remaining_pills: 6,
     title: 'Medicine',
@@ -117,6 +121,7 @@ test('zero remaining pills rejects dose completion', async () => {
   const h = createHarness({
     reminder_id: 'r1',
     user_id: 'e1',
+    type: 'med',
     status: 'pending',
     remaining_pills: 0,
     title: 'Medicine',
@@ -125,5 +130,49 @@ test('zero remaining pills rejects dose completion', async () => {
   await assert.rejects(
     h.service.logDose('r1', 'e1', 'completed', 'c1', 'family'),
     (error) => error.code === 'NO_REMAINING_PILLS' && error.status === 409
+  );
+});
+
+const routine = (overrides = {}) => ({
+  reminder_id: 'r2',
+  user_id: 'e1',
+  type: 'routine',
+  status: 'pending',
+  remaining_pills: 3,
+  title: 'Walk',
+  ...overrides,
+});
+
+test('routine reminder completes without changing stock or raising low-stock', async () => {
+  for (const pills of [3, 5, 0, null]) {
+    const h = createHarness(routine({ remaining_pills: pills }));
+
+    const result = await h.service.logDose('r2', 'e1', 'completed', 'e1', 'elder');
+
+    assert.equal(result.reminder.status, 'completed', `pills=${pills}`);
+    assert.equal(result.reminder.remaining_pills, pills, `pills=${pills}`);
+    assert.equal(result.lowStock, false, `pills=${pills}`);
+    assert.equal(h.notifications.length, 0, `pills=${pills}`);
+  }
+});
+
+test('routine reminder with zero pills is not rejected with NO_REMAINING_PILLS', async () => {
+  const h = createHarness(routine({ remaining_pills: 0 }));
+  const result = await h.service.logDose('r2', 'e1', 'completed', 'c1', 'family');
+  assert.equal(result.reminder.status, 'completed');
+});
+
+test('reverting a completed routine reminder leaves stock alone', async () => {
+  const h = createHarness(routine({ status: 'completed', remaining_pills: 4 }));
+  await h.service.logDose('r2', 'e1', 'pending', 'e1', 'elder');
+  assert.equal(h.getReminder().remaining_pills, 4);
+  assert.equal(h.notifications.length, 0);
+});
+
+test('missing reminder still returns the medication not-found error', async () => {
+  const h = createHarness(null);
+  await assert.rejects(
+    h.service.logDose('nope', 'e1', 'completed', 'e1', 'elder'),
+    (error) => error.status === 404 && error.code === 'MEDICATION_REMINDER_NOT_FOUND'
   );
 });

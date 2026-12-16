@@ -233,6 +233,44 @@ test('[postgres] dose logging adjusts stock and low-stock notification in a roll
   assert.equal(after.rows[0].remaining_pills, before.remaining_pills);
 });
 
+test('[postgres] routine reminder with stock logs a dose without touching stock (rolled back)', async (t) => {
+  if (!dbReady) return t.skip('PostgreSQL / seed data unavailable');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `INSERT INTO reminder (user_id, type, title, scheduled_time, repeat_pattern, remaining_pills, status)
+       VALUES ($1, 'routine', 'Temporary routine', '08:00', 'daily', 3, 'pending')
+       RETURNING reminder_id`,
+      [elder.user_id]
+    );
+    const notificationsBefore = await client.query(
+      'SELECT COUNT(*)::int AS n FROM notification WHERE user_id = $1',
+      [elder.user_id]
+    );
+    const service = createRemindersService({ transaction: async (fn) => fn(client) });
+    const result = await service.logDose(
+      rows[0].reminder_id,
+      elder.user_id,
+      'completed',
+      elder.user_id,
+      'elder'
+    );
+    assert.equal(result.reminder.status, 'completed');
+    assert.equal(result.reminder.remaining_pills, 3);
+    assert.equal(result.lowStock, false);
+    const notificationsAfter = await client.query(
+      'SELECT COUNT(*)::int AS n FROM notification WHERE user_id = $1',
+      [elder.user_id]
+    );
+    assert.equal(notificationsAfter.rows[0].n, notificationsBefore.rows[0].n);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
+
 test('[redis] DEMO-2 idempotency middleware replays and rejects reuse with the real store', async (t) => {
   if (!redisReady) return t.skip('Redis unavailable');
 

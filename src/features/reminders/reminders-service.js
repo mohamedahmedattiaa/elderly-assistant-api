@@ -52,9 +52,12 @@ export function createRemindersService({ repo = repository, transaction = withTr
         const previousStatus = current.status;
         const transitioned = previousStatus !== requestedStatus;
 
+        // Only medication reminders track stock. A routine reminder keeps whatever
+        // remaining_pills it already has and never changes it or raises low-stock.
+        const tracksStock = current.type === 'med';
         let nextPills = current.remaining_pills;
 
-        if (transitioned && current.remaining_pills !== null) {
+        if (tracksStock && transitioned && current.remaining_pills !== null) {
           if (requestedStatus === 'completed') {
             if (current.remaining_pills <= 0) {
               throw new AppError(
@@ -84,6 +87,7 @@ export function createRemindersService({ repo = repository, transaction = withTr
         );
 
         const lowStock =
+          tracksStock &&
           requestedStatus === 'completed' &&
           transitioned &&
           reminder.remaining_pills !== null &&

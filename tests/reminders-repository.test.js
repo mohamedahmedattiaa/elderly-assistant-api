@@ -8,6 +8,7 @@ import {
   deleteReminder,
   setRemainingPills,
   findDoseActorName,
+  findReminderForUpdate,
 } from '../src/features/reminders/reminders-repository.js';
 
 function createFakeClient(rows = []) {
@@ -118,4 +119,14 @@ test('findDoseActorName uses the authenticated role and actor ID', async () => {
   assert.equal(await findDoseActorName('elder-1', 'elder', elderClient), 'Verified Elder');
   assert.match(elderClient.calls[0].sql, /FROM elder_user/);
   assert.deepEqual(elderClient.calls[0].params, ['elder-1']);
+});
+
+test('findReminderForUpdate locks any reminder type, scoped to the elder', async () => {
+  const client = createFakeClient([{ reminder_id: 'r1', type: 'routine' }]);
+
+  await findReminderForUpdate(client, 'r1', 'elder-1');
+
+  assert.doesNotMatch(client.calls[0].sql, /type\s*=/);
+  assert.match(client.calls[0].sql, /FOR UPDATE/);
+  assert.deepEqual(client.calls[0].params, ['r1', 'elder-1']);
 });
