@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// A blank value in .env ("AI_SERVICE_URL=") means "not configured".
+const emptyToUndefined = (value) => (value === '' ? undefined : value);
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -22,6 +25,10 @@ export const envSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
   SMS_PROVIDER: z.enum(['dev', 'twilio']).default('dev'),
   SOS_ESCALATION_DELAY_MS: z.coerce.number().int().min(100).max(120000).default(12000),
+  // Optional: medication box scanning (POST /api/reminders/scan-box). When either
+  // is missing the endpoint answers 503 AI_SERVICE_NOT_CONFIGURED.
+  AI_SERVICE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  AI_SERVICE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   SOS_INLINE_WORKER: z
     .enum(['true', 'false'])
     .default('false')

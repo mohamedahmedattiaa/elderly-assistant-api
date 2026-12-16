@@ -4,6 +4,8 @@ import { AppError } from '../../middleware/error-handler.js';
 import { EVENTS } from '../../infra/events.js';
 import { validate } from '../../utils/validate.js';
 
+import { createScanService } from './reminders-scan.js';
+
 import {
   listRemindersQuerySchema,
   createReminderSchema,
@@ -116,7 +118,7 @@ function createImageUpload() {
   return handleUpload(upload.single('image'));
 }
 
-export function createRemindersController({ service }) {
+export function createRemindersController({ service, scanService = createScanService() }) {
   const emit = (elderId, event, payload) => service.publish(elderId, event, payload);
 
   return {
@@ -175,28 +177,22 @@ export function createRemindersController({ service }) {
 
     // --- handlers -----------------------------------------------------------
 
-    scanBox(req, res, next) {
-      if (!req.file) {
-        return next(
-          appError(
+    async scanBox(req, res, next) {
+      try {
+        if (!req.file) {
+          throw appError(
             400,
             'IMAGE_REQUIRED',
             'يرجى رفع صورة باستخدام الحقل image',
             'Please upload an image using the image field'
-          )
-        );
-      }
+          );
+        }
 
-      return res.status(503).json({
-        error: {
-          code: 'AI_SERVICE_NOT_CONFIGURED',
-          message_ar: 'خدمة فحص الدواء غير متاحة حاليًا',
-          message_en: 'Medication scanning service is not available yet',
-        },
-        image_received: true,
-        image_size: req.file.size,
-        image_type: req.file.mimetype,
-      });
+        const result = await scanService.scanMedicationBox(req.file);
+        return res.status(200).json(result);
+      } catch (error) {
+        return next(error);
+      }
     },
 
     async getReminders(req, res, next) {

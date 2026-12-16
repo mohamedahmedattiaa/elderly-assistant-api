@@ -16,7 +16,8 @@ import { createRemindersService } from './reminders-service.js';
 export function createRemindersRouter({
   socket = createNoopSocketGateway(),
   service = createRemindersService({ socket }),
-  controller = createRemindersController({ service }),
+  scanService,
+  controller = createRemindersController({ service, scanService }),
   authMiddleware = requireAuth,
   idempotencyMiddleware = idempotency,
 } = {}) {
