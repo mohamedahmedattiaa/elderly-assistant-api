@@ -316,6 +316,21 @@ test('[postgres] client_type gate: web is refused first; mobile and legacy reach
     });
     assert.equal((await request(as(stranger, 'web'))).code, 'WEB_PORTAL_READ_ONLY');
   }
+  // The location log is gated too: a web caregiver is refused before consent, while
+  // an unlinked mobile caregiver reaches the real share_location consent SQL (403).
+  const logLocation = (bearer) =>
+    send('POST', '/api/locations/log', bearer, {
+      user_id: link.user_id,
+      lat: 30.05,
+      lng: 31.23,
+      context: 'hospital_search',
+    });
+  assert.deepEqual(await logLocation(as(stranger, 'web')), {
+    status: 403,
+    code: 'WEB_PORTAL_READ_ONLY',
+  });
+  assert.deepEqual(await logLocation(as(stranger, 'mobile')), { status: 403, code: 'FORBIDDEN' });
+
   // Mobile and legacy (no claim) tokens pass the gate and reach the real consent SQL.
   for (const clientType of ['mobile', undefined]) {
     const refused = await postHospital(as(stranger, clientType));

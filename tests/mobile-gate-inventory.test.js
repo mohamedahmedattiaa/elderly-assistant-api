@@ -52,11 +52,7 @@ const NON_GET_ROUTES = [
   { key: 'PUT /api/elders/:elderId/medical-card', gate: 'chain' },
   { key: 'POST /api/reminders/scan-box', gate: 'chain' },
   // Named exceptions (not yet gated at route level).
-  {
-    key: 'POST /api/locations/log',
-    gate: 'none',
-    reason: 'location log gate arrives with the locations stage',
-  },
+  { key: 'POST /api/locations/log', gate: 'chain' },
   {
     key: 'PATCH /api/notifications/read-all',
     gate: 'none',
@@ -193,7 +189,8 @@ test('client-type phase: an unknown client_type claim is an invalid token (401)'
 test('baseline: elder and admin callers are refused before the gate on caregiver-only routes', async () => {
   await withApp(async (call) => {
     for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
-      if (key.includes('log-dose')) continue; // elders may log doses
+      // Elders may log their own doses and locations, so these are not role-refused.
+      if (key.includes('log-dose') || key.includes('/locations/log')) continue;
       const elder = await call(method, path, { fixture: { userId: ELDER, role: 'elder' }, body });
       assert.equal(elder.status, 403, `elder ${key}`);
       assert.equal(elder.payload.error.code, 'FORBIDDEN', `elder ${key}`);

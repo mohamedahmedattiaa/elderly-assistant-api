@@ -23,7 +23,7 @@ import { createHospitalsRouter } from './features/hospitals/hospitals-routes.js'
 import { createMedicalCardRouter } from './features/medical-card/medical-card-routes.js';
 import { createReportsRouter } from './features/reports/reports-routes.js';
 import { createEldersRouter } from './routes/elders.js';
-import locationsRouter from './routes/locations.js';
+import { createLocationsRouter } from './features/locations/locations-routes.js';
 import notificationsRouter from './routes/notifications.js';
 import wayHomeRouter from './routes/way-home.js';
 
@@ -42,6 +42,7 @@ export function createApp({
   hospitalsRouter = createHospitalsRouter({ socket }),
   medicalCardRouter = createMedicalCardRouter(),
   reportsRouter = createReportsRouter(),
+  locationsRouter = createLocationsRouter(),
   eldersRouter = createEldersRouter(),
 } = {}) {
   const app = express();
