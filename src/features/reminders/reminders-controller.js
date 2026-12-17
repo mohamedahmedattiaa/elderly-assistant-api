@@ -307,6 +307,23 @@ export function createRemindersController({ service, scanService = createScanSer
           reminder: result.reminder,
         });
 
+        // Implementation decision: an elder newly completing a MEDICATION dose
+        // reports status `took_medicine` with a null mood. Routine reminders,
+        // skipped, missed, pending, repeated and caregiver-logged doses do not.
+        if (
+          req.user.role === 'elder' &&
+          requestedStatus === 'completed' &&
+          result.transitioned &&
+          result.reminder.type === 'med'
+        ) {
+          await emit(result.reminder.user_id, EVENTS.ELDER_STATUS_UPDATE, {
+            elder_id: result.reminder.user_id,
+            status: 'took_medicine',
+            mood: null,
+            updated_at: new Date(result.reminder.completed_at ?? Date.now()).toISOString(),
+          });
+        }
+
         if (result.lowStock) {
           await emit(result.reminder.user_id, EVENTS.LOW_STOCK_ALERT, {
             reminder_id: result.reminder.reminder_id,

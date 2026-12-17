@@ -50,7 +50,7 @@ export function createApp({
   locationsRouter = createLocationsRouter(),
   notificationsRouter = createNotificationsRouter(),
   wayHomeRouter = createWayHomeRouter(),
-  homeAddressRouter = createHomeAddressRouter(),
+  homeAddressRouter = createHomeAddressRouter({ socket }),
 } = {}) {
   const app = express();
 

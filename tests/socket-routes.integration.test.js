@@ -114,9 +114,13 @@ before(async () => {
       return { event, committed: r.rowCount === 1 };
     }
     if (event === EVENTS.ELDER_STATUS_UPDATE) {
-      const r = await pool.query('SELECT 1 FROM daily_checkin WHERE user_id = $1', [
-        payload.elder_id,
-      ]);
+      // Each status value announces a different committed change.
+      const checks = {
+        checked_in: 'SELECT 1 FROM daily_checkin WHERE user_id = $1',
+        took_medicine: `SELECT 1 FROM reminder WHERE user_id = $1 AND status = 'completed'`,
+        address_updated: 'SELECT 1 FROM elder_user WHERE user_id = $1 AND home_address IS NOT NULL',
+      };
+      const r = await pool.query(checks[payload.status], [payload.elder_id]);
       return { event, committed: r.rowCount >= 1 };
     }
     return { event, committed: true };
@@ -811,5 +815,104 @@ test('appointments list: upcoming and past split on real rows', async (t) => {
   assert.deepEqual(
     times,
     [...times].sort((a, b) => a - b)
+  );
+});
+
+test('elder_status_update: dose log reaches the elder and med-sharing caregivers, after commit', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const reminder = await createMedication({ remaining_pills: 8 });
+  const room = await listeners();
+
+  // A caregiver logging the dose does not produce a status update.
+  const byCaregiver = await call(
+    'POST',
+    `/api/reminders/${reminder.reminder_id}/log-dose`,
+    mobile(),
+    { status: 'skipped' }
+  );
+  assert.equal(byCaregiver.status, 200, JSON.stringify(byCaregiver.body));
+  await settle();
+  for (const who of Object.values(room)) {
+    assert.equal(eventsOf(who, EVENTS.ELDER_STATUS_UPDATE).length, 0);
+  }
+
+  const res = await call('POST', `/api/reminders/${reminder.reminder_id}/log-dose`, elderToken(), {
+    status: 'completed',
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  await settle();
+
+  const row = await pool.query('SELECT completed_at FROM reminder WHERE reminder_id = $1', [
+    reminder.reminder_id,
+  ]);
+  const expected = {
+    elder_id: fixture.elder,
+    status: 'took_medicine',
+    mood: null,
+    updated_at: row.rows[0].completed_at.toISOString(),
+  };
+  for (const who of [room.elder, room.linked]) {
+    const got = eventsOf(who, EVENTS.ELDER_STATUS_UPDATE);
+    assert.equal(got.length, 1);
+    assert.deepEqual(got[0].payload, expected);
+  }
+  for (const outsider of [room.optedOut, room.stranger]) {
+    assert.equal(eventsOf(outsider, EVENTS.ELDER_STATUS_UPDATE).length, 0);
+  }
+
+  const emitted = await committedAtEmit();
+  assert.ok(
+    emitted.every((entry) => entry.committed),
+    'emitted before commit'
+  );
+});
+
+test('elder_status_update: home address reaches the elder and share_location caregivers only', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  await pool.query(
+    `UPDATE elder_caregiver_link SET share_location = (caregiver_id = $2)
+     WHERE user_id = $1`,
+    [fixture.elder, fixture.linked]
+  );
+  const room = await listeners();
+
+  // A caregiver cannot change the address, and a refused update emits nothing.
+  const refused = await call('PUT', `/api/elders/${fixture.elder}/home-address`, mobile(), {
+    home_address: 'Not allowed',
+  });
+  assert.equal(refused.status, 403);
+  const invalid = await call('PUT', `/api/elders/${fixture.elder}/home-address`, elderToken(), {});
+  assert.equal(invalid.status, 400);
+  await settle();
+  for (const who of Object.values(room)) {
+    assert.equal(eventsOf(who, EVENTS.ELDER_STATUS_UPDATE).length, 0);
+  }
+
+  const before = Date.now();
+  const res = await call('PUT', `/api/elders/${fixture.elder}/home-address`, elderToken(), {
+    home_address: '14 Socket St',
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  await settle();
+
+  for (const who of [room.elder, room.linked]) {
+    const got = eventsOf(who, EVENTS.ELDER_STATUS_UPDATE);
+    assert.equal(got.length, 1);
+    const { updated_at, ...rest } = got[0].payload;
+    assert.deepEqual(rest, {
+      elder_id: fixture.elder,
+      status: 'address_updated',
+      mood: null,
+    });
+    assert.ok(Date.parse(updated_at) >= before - 1000 && Date.parse(updated_at) <= Date.now());
+  }
+  for (const outsider of [room.optedOut, room.stranger]) {
+    assert.equal(eventsOf(outsider, EVENTS.ELDER_STATUS_UPDATE).length, 0);
+  }
+
+  const emitted = await committedAtEmit();
+  assert.ok(
+    emitted.every((entry) => entry.committed),
+    'emitted before commit'
   );
 });

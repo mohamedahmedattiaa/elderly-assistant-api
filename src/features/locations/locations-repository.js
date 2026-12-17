@@ -38,6 +38,20 @@ export function createLocationsRepository({ query = defaultQuery } = {}) {
       return result.rows[0] || null;
     },
 
+    // Approved caregivers who may see the elder's location data.
+    async findLocationCaregiverIds(elderId) {
+      const result = await query(
+        `SELECT caregiver_id
+         FROM elder_caregiver_link
+         WHERE user_id = $1
+           AND consent_status = 'approved'
+           AND share_location = TRUE`,
+        [elderId]
+      );
+
+      return result.rows.map((row) => row.caregiver_id);
+    },
+
     async insertLocation({ elderId, lat, lng, databaseContext }) {
       const result = await query(
         `INSERT INTO location_log (

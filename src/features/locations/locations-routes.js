@@ -46,8 +46,9 @@ export function createLocationsRouter({
 // { home: {...} } response and share_location consent; PUT stays elder-only.
 export function createHomeAddressRouter({
   query = defaultQuery,
+  socket,
   repo = createLocationsRepository({ query }),
-  service = createLocationsService({ repo }),
+  service = createLocationsService({ repo, socket }),
   controller = createLocationsController({ service }),
   authMiddleware = requireAuth,
 } = {}) {

@@ -127,7 +127,7 @@ export function createRemindersService({
           await repo.createLowStockNotification(reminder, client);
         }
 
-        return { reminder, lowStock };
+        return { reminder, lowStock, transitioned };
       });
     },
 

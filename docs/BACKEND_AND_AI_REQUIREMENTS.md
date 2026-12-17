@@ -533,6 +533,8 @@ Powers `FamilyAlertsScreen` (`223:4237` 4-tab filter: `all | meds | sos | daily`
 | `emergency_escalated` / `emergency_cancelled` / `emergency_resolved` / `all_contacts_exhausted` | SOS moves to next priority (`1 -> 2 -> 3`), cancels, resolves, or exhausts family contacts | `{ "event_id": "emg_123", "to_priority": 2, "contact_id": "contact_tarek" }` (or `{ "event_id": "emg_123" }`) |
 | `link_request_created` / `link_request_updated` | Family pairing request created or approved/declined by elder | `{ "request_id": "req_tarek_hassan", "status": "approved" }` |
 
+> **Implementation note (DEMO-3):** `elder_status_update` is emitted for three triggers with these values, chosen as an implementation decision (the table above defines the triggers and one example only): check-in `status: "checked_in"` with the recorded `mood`; an elder newly completing a medication dose (`type = med`; routine reminders, skipped or repeated doses and caregiver-logged doses emit nothing) `status: "took_medicine"`, `mood: null`; a home-address update `status: "address_updated"`, `mood: null`. Mobile must handle these values.
+
 ---
 
 ## 5. AI Team Requirements — FastAPI Voice & NLU Service (Frozen Contract)
