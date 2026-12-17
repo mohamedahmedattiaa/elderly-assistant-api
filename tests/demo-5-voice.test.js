@@ -781,14 +781,67 @@ describe('DEMO-5: POST /api/voice/interact orchestration, DB side effects & idem
       await new Promise((resolve) => server.close(resolve));
     }
 
-    // 4. Cloudflare Worker /health + unconfigured 503 + host stripping + fetch failure 503
+    // 4. Cloudflare Worker /, /health (live D1 ping & error), OPTIONS, /favicon.ico, and /api/* proxy
+    const preflightRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/api/auth/login', {
+        method: 'OPTIONS',
+      }),
+      { ENVIRONMENT: 'dev' }
+    );
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get('access-control-allow-origin'), '*');
+
+    const faviconRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/favicon.ico'),
+      { ENVIRONMENT: 'dev' }
+    );
+    assert.equal(faviconRes.status, 204);
+
+    const rootRes = await worker.fetch(new Request('https://rafiq-care.rafiq-care.workers.dev/'), {
+      ENVIRONMENT: 'dev',
+    });
+    assert.equal(rootRes.status, 200);
+    const rootJson = await rootRes.json();
+    assert.equal(rootJson.status, 'ok');
+    assert.equal(rootJson.endpoints.health, '/health');
+
     const healthRes = await worker.fetch(
       new Request('https://rafiq-care.rafiq-care.workers.dev/health'),
-      { ENVIRONMENT: 'dev', DB: {} }
+      {
+        ENVIRONMENT: 'dev',
+        DB: {
+          prepare() {
+            return {
+              async first() {
+                return { ok: 1 };
+              },
+            };
+          },
+        },
+      }
     );
     assert.equal(healthRes.status, 200);
     const healthJson = await healthRes.json();
     assert.equal(healthJson.db_placeholder_bound, true);
+    assert.equal(healthJson.db_status, 'ok');
+
+    const degradedHealthRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/health'),
+      {
+        ENVIRONMENT: 'dev',
+        DB: {
+          prepare() {
+            return {
+              async first() {
+                throw new Error('D1 query error');
+              },
+            };
+          },
+        },
+      }
+    );
+    assert.equal(degradedHealthRes.status, 503);
+    assert.equal((await degradedHealthRes.json()).db_status, 'error');
 
     const unconfiguredApiRes = await worker.fetch(
       new Request('https://rafiq-care.rafiq-care.workers.dev/api/auth/login', { method: 'POST' }),
