@@ -1025,3 +1025,87 @@ test('home address PUT: live authorization matrix, partial updates and invalid i
   }
   assert.deepEqual(await stored(), { home_address: '2 Live St', ...coords });
 });
+
+test('cross-elder writes: a caregiver linked to elder A cannot touch elder B appointments or hospitals', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+
+  // Elder B is owned by nobody the caller is linked to. The caller (fixture.linked)
+  // has an approved link to elder A (fixture.elder) only.
+  const elderB = (
+    await pool.query(
+      `INSERT INTO elder_user (name, phone, password_hash, pairing_code, is_verified)
+       VALUES ('Cross Elder B', $1, 'x', $2, true) RETURNING user_id`,
+      [`+2010${digits(8)}`, digits(6)]
+    )
+  ).rows[0].user_id;
+
+  try {
+    const hospital = (
+      await pool.query(
+        `INSERT INTO saved_hospital
+           (user_id, created_by_caregiver_id, name, address, phone, latitude, longitude)
+         VALUES ($1, $2, 'B Hospital', '9 B Street', '0225750001', 30.1, 31.2) RETURNING *`,
+        [elderB, fixture.stranger]
+      )
+    ).rows[0];
+    const appointment = (
+      await pool.query(
+        `INSERT INTO visit_plan
+           (user_id, created_by_caregiver_id, doctor_name, scheduled_at, reminder_enabled)
+         VALUES ($1, $2, 'Dr B', now() + interval '7 days', true) RETURNING *`,
+        [elderB, fixture.stranger]
+      )
+    ).rows[0];
+
+    const snapshot = async () => ({
+      hospital: (
+        await pool.query('SELECT * FROM saved_hospital WHERE hospital_id = $1', [
+          hospital.hospital_id,
+        ])
+      ).rows,
+      appointment: (
+        await pool.query('SELECT * FROM visit_plan WHERE appointment_id = $1', [
+          appointment.appointment_id,
+        ])
+      ).rows,
+    });
+    const before = await snapshot();
+    assert.equal(before.hospital.length, 1);
+    assert.equal(before.appointment.length, 1);
+
+    const room = await listeners();
+    const elderBSocket = await connect(
+      tokens.issueAccess({ user_id: elderB, role: 'elder', phone: '+201000000009' })
+    );
+    const token = familyToken(fixture.linked, 'mobile');
+    const requests = [
+      ['PATCH', `/api/appointments/${appointment.appointment_id}`, { doctor_name: 'Hijacked' }],
+      ['PATCH', `/api/appointments/${appointment.appointment_id}/cancel`, undefined],
+      ['PUT', `/api/hospitals/${hospital.hospital_id}`, { name: 'Hijacked' }],
+      ['DELETE', `/api/hospitals/${hospital.hospital_id}`, undefined],
+    ];
+
+    for (const [method, path, body] of requests) {
+      const res = await call(method, path, token, body);
+      assert.equal(res.status, 403, `${method} ${path}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.error.code, 'FORBIDDEN', `${method} ${path}`);
+      // The refusal never describes elder B's record.
+      const text = JSON.stringify(res.body);
+      for (const secret of ['B Hospital', 'Dr B', '9 B Street', elderB]) {
+        assert.equal(text.includes(secret), false, `${method} ${path} leaked ${secret}`);
+      }
+    }
+
+    // Elder B's rows are byte-for-byte unchanged and nothing was announced.
+    assert.deepEqual(await snapshot(), before);
+    await settle();
+    for (const who of [...Object.values(room), elderBSocket]) {
+      assert.equal(eventsOf(who, EVENTS.VISIT_PLAN_SYNCED).length, 0);
+      assert.equal(eventsOf(who, EVENTS.SAVED_HOSPITALS_SYNCED).length, 0);
+    }
+  } finally {
+    await pool.query('DELETE FROM visit_plan WHERE user_id = $1', [elderB]);
+    await pool.query('DELETE FROM saved_hospital WHERE user_id = $1', [elderB]);
+    await pool.query('DELETE FROM elder_user WHERE user_id = $1', [elderB]);
+  }
+});
