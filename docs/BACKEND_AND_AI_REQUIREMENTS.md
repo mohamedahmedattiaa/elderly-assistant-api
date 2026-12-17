@@ -211,7 +211,7 @@ Powers `SeniorMedicalCardScreen` (`223:4587`) and `EditSeniorMedicalCardScreen` 
 }
 ```
 
-**Temporary write restriction:** Caregiver write routes return `403` until the backend can distinguish a trusted Family Mobile client from the read-only Family Web Portal. The current signed access token only identifies the `family` role, so all caregiver writes fail closed. Medical-card writes additionally remain unavailable until the API's string allergy entries can be stored without inventing the required database `severity` value (`high`, `mod`, or `low`). The GET endpoint remains available to authorized users.
+**Caregiver write access (implemented):** caregiver write routes of the DEMO-3 features require a Family Mobile client. Login and OTP verification accept `client_type` (`mobile` or `web`); a missing value defaults to `mobile`, tokens issued before the claim existed are treated as `mobile`, and refresh preserves it. A `web` family token receives `403 WEB_PORTAL_READ_ONLY`. `client_type` is self-declared at login and is not proof of the physical device type. The DEMO-2 and DEMO-4 caregiver writes (`POST /api/family/link-request`, `PUT /api/family/permissions`, `PATCH /api/emergency/:eventId`, and the emergency-contact `POST`, `PUT` order and `DELETE`) are not gated by this claim. `PUT /api/elders/:elderId/medical-card` is implemented: string allergy entries are stored with severity `mod`, `{ name, severity }` entries accept `high`, `mod` or `low`, and the write runs in one transaction.
 
 #### `GET /api/family/permissions` & `PUT /api/family/permissions`
 Powers `FamilyPortalCircleScreen` (`223:3924`) & `FamilyAccountSettingsScreen` (`223:4636`).
@@ -482,7 +482,7 @@ Already wired in `RafiqApiClient.submitDailyCheckIn()`.
 }
 ```
 
-> **Temporary caregiver restriction (fail closed):** `POST /api/checkins` and `PATCH /api/notifications/read-all` currently return `403` for caregiver (`family`) tokens (`CAREGIVER_CHECKIN_NOT_PERMITTED`, `CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED`). No existing consent permission authorizes these writes (`read_only` is read access). Elder-owned operations remain available: an elder can submit their own check-in and mark their own notifications read, and `GET /api/notifications` still works for approved caregivers. The restriction stays until product explicitly authorizes caregiver check-ins and defines caregiver notification read state.
+> **Caregiver check-ins and read-all:** `POST /api/checkins` still returns `403 CAREGIVER_CHECKIN_NOT_PERMITTED` for caregiver (`family`) tokens; an elder submits their own check-in. `PATCH /api/notifications/read-all` works for both roles: an approved caregiver with `read_only` consent on a mobile client marks only the notifications addressed to them, and an elder marks only elder-wide notifications (`caregiver_id IS NULL`). A `web` caregiver token receives `403 WEB_PORTAL_READ_ONLY`. `GET /api/notifications` returns elder-wide rows plus, for a caregiver, the rows addressed to that caregiver.
 
 #### `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf`
 Powers `WeeklyReportScreen` (`223:4041`) and the `88%` adherence bar chart on `FamilyRemindersScreen` (`223:3687`).
