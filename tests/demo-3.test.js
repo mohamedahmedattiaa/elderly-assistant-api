@@ -200,3 +200,131 @@ test('DEMO-3: weekly-report and PDF reject malformed elder IDs with 400', async 
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Reviewer scenarios exercised through the full app. Every case here is decided
+// before any database access, so they run without PostgreSQL or Redis.
+// ---------------------------------------------------------------------------
+
+const ELDER_ID = '10000000-0000-4000-8000-000000000001';
+const OTHER_ELDER_ID = '10000000-0000-4000-8000-000000000002';
+const ADMIN_ID = '30000000-0000-4000-8000-000000000001';
+
+const readPaths = (id) => [
+  ['reminders', `/api/reminders?elder_id=${id}`],
+  ['appointments', `/api/appointments?elder_id=${id}`],
+  ['saved hospitals', `/api/hospitals/saved?elder_id=${id}`],
+  ['notifications', `/api/notifications?elder_id=${id}`],
+  ['medical card', `/api/elders/${id}/medical-card`],
+  ['weekly report', `/api/elders/${id}/weekly-report`],
+  ['home address', `/api/elders/${id}/home-address`],
+];
+
+function assertBilingual(response, label) {
+  assert.ok(response.payload?.error?.code, `${label}: error code`);
+  assert.match(response.payload.error.message_ar, /[؀-ۿ]/, `${label}: Arabic message`);
+  assert.ok(response.payload.error.message_en, `${label}: English message`);
+}
+
+test('DEMO-3: administrators are blocked from every care read area', async () => {
+  await withServer(async (call) => {
+    for (const [name, path] of readPaths(ELDER_ID)) {
+      const response = await call('GET', path, 'admin', ADMIN_ID);
+      assert.equal(response.status, 403, name);
+      assert.equal(response.payload.error.code, 'FORBIDDEN', name);
+    }
+    const wayHome = await call(
+      'GET',
+      '/api/way-home/route?origin_lat=30&origin_lng=31&dest_lat=30.1&dest_lng=31.1',
+      'admin',
+      ADMIN_ID
+    );
+    assert.equal(wayHome.status, 403);
+  });
+});
+
+test('DEMO-3: an elder cannot read another elder across every care area', async () => {
+  await withServer(async (call) => {
+    for (const [name, path] of readPaths(OTHER_ELDER_ID)) {
+      const response = await call('GET', path, 'elder', ELDER_ID);
+      assert.equal(response.status, 403, name);
+      assert.equal(response.payload.error.code, 'FORBIDDEN', name);
+      assertBilingual(response, name);
+    }
+  });
+});
+
+test('DEMO-3: a malformed elder id is a bilingual 400 in every care area', async () => {
+  await withServer(async (call) => {
+    for (const [name, path] of readPaths('not-a-uuid')) {
+      const response = await call('GET', path, 'elder', ELDER_ID);
+      assert.equal(response.status, 400, name);
+      assertBilingual(response, name);
+    }
+  });
+});
+
+test('DEMO-3: query and body validation errors use the bilingual envelope', async () => {
+  const cases = [
+    [
+      'notifications category',
+      'GET',
+      `/api/notifications?elder_id=${ELDER_ID}&category=everything`,
+      undefined,
+      'INVALID_CATEGORY',
+    ],
+    [
+      'hospital search lat without lng',
+      'GET',
+      `/api/hospitals/saved?elder_id=${ELDER_ID}&lat=30.05`,
+      undefined,
+      'INVALID_COORDINATES',
+    ],
+    [
+      'hospital search blank specialty',
+      'GET',
+      `/api/hospitals/saved?elder_id=${ELDER_ID}&specialty=%20`,
+      undefined,
+      'INVALID_HOSPITAL_DATA',
+    ],
+    [
+      'way-home coordinates',
+      'GET',
+      '/api/way-home/route?origin_lat=abc&origin_lng=31&dest_lat=30.1&dest_lng=31.1',
+      undefined,
+      'INVALID_COORDINATES',
+    ],
+    [
+      'way-home travel mode',
+      'GET',
+      '/api/way-home/route?origin_lat=30&origin_lng=31&dest_lat=30.1&dest_lng=31.1&mode=flying',
+      undefined,
+      'INVALID_TRAVEL_MODE',
+    ],
+    [
+      'location log context safe_zone is no longer accepted',
+      'POST',
+      '/api/locations/log',
+      { lat: 30.05, lng: 31.24, context: 'safe_zone' },
+      'INVALID_LOCATION_DATA',
+    ],
+  ];
+
+  await withServer(async (call) => {
+    for (const [name, method, path, body, code] of cases) {
+      const response = await call(method, path, 'elder', ELDER_ID, body);
+      assert.equal(response.status, 400, name);
+      assert.equal(response.payload.error.code, code, name);
+      assertBilingual(response, name);
+    }
+  });
+});
+
+test('DEMO-3: an unknown route returns the bilingual 404 envelope', async () => {
+  await withServer(async (call) => {
+    const response = await call('GET', '/api/does-not-exist', 'elder', ELDER_ID);
+    assert.equal(response.status, 404);
+    assert.equal(response.payload.error.code, 'NOT_FOUND');
+    assertBilingual(response, 'not found');
+  });
+});

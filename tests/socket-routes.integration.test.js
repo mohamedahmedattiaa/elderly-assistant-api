@@ -407,3 +407,409 @@ test('web-client caregiver writes are refused and emit nothing', async (t) => {
     assert.equal(who.received.filter((entry) => entry.event !== EVENTS.CONNECTION_ACK).length, 0);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Remaining write paths: reminder update / dose / refill / delete, hospital
+// update / delete / duplicate (409), appointment update / cancel.
+// ---------------------------------------------------------------------------
+
+const mobile = () => familyToken(fixture.linked, 'mobile');
+
+async function createMedication(overrides = {}) {
+  const res = await call('POST', '/api/reminders', mobile(), {
+    elder_id: fixture.elder,
+    type: 'med',
+    title: 'Socket lifecycle pill',
+    scheduled_time: '10:00',
+    remaining_pills: 6,
+    ...overrides,
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const reminder = res.body.reminder ?? res.body;
+  created.reminders.push(reminder.reminder_id);
+  return reminder;
+}
+
+function assertReminderRecipients(room, name, check) {
+  for (const who of [room.elder, room.linked]) {
+    const got = eventsOf(who, name);
+    assert.equal(got.length, 1, `${name} for an authorized room`);
+    check(got[0].payload);
+  }
+  for (const outsider of [room.optedOut, room.stranger]) {
+    assert.equal(eventsOf(outsider, name).length, 0, `${name} must not reach outsiders`);
+  }
+}
+
+test('reminder update, refill and delete emit after commit to the right rooms only', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const reminder = await createMedication();
+  const room = await listeners();
+
+  const patch = await call('PATCH', `/api/reminders/${reminder.reminder_id}`, mobile(), {
+    title: 'Socket renamed pill',
+  });
+  assert.equal(patch.status, 200, JSON.stringify(patch.body));
+  await settle();
+  assertReminderRecipients(room, EVENTS.REMINDER_SYNCED, (payload) => {
+    assert.equal(payload.reminder.reminder_id, reminder.reminder_id);
+    assert.equal(payload.reminder.title, 'Socket renamed pill');
+  });
+
+  for (const who of Object.values(room)) who.received.length = 0;
+  const refill = await call('PATCH', `/api/reminders/${reminder.reminder_id}/refill`, mobile(), {
+    remaining_pills: 30,
+  });
+  assert.equal(refill.status, 200, JSON.stringify(refill.body));
+  await settle();
+  assertReminderRecipients(room, EVENTS.REMINDER_SYNCED, (payload) => {
+    assert.equal(payload.reminder.remaining_pills, 30);
+  });
+
+  for (const who of Object.values(room)) who.received.length = 0;
+  const removed = await call('DELETE', `/api/reminders/${reminder.reminder_id}`, mobile());
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  await settle();
+  assertReminderRecipients(room, EVENTS.REMINDER_REMOVED, (payload) => {
+    assert.deepEqual(payload, { reminder_id: reminder.reminder_id, elder_id: fixture.elder });
+  });
+  const gone = await pool.query('SELECT 1 FROM reminder WHERE reminder_id = $1', [
+    reminder.reminder_id,
+  ]);
+  assert.equal(gone.rowCount, 0);
+
+  const emitted = await committedAtEmit();
+  assert.ok(emitted.length >= 1);
+  assert.ok(
+    emitted.every((entry) => entry.committed),
+    'emitted before commit'
+  );
+});
+
+test('dose log: reminder_synced then low_stock_alert at five pills, both after commit', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const reminder = await createMedication({ remaining_pills: 6 });
+  const room = await listeners();
+
+  const res = await call('POST', `/api/reminders/${reminder.reminder_id}/log-dose`, elderToken(), {
+    status: 'completed',
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.low_stock, true);
+  await settle();
+
+  assertReminderRecipients(room, EVENTS.REMINDER_SYNCED, (payload) => {
+    assert.equal(payload.reminder.remaining_pills, 5);
+  });
+  assertReminderRecipients(room, EVENTS.LOW_STOCK_ALERT, (payload) => {
+    assert.deepEqual(payload, {
+      reminder_id: reminder.reminder_id,
+      title: 'Socket lifecycle pill',
+      remaining_pills: 5,
+    });
+  });
+
+  // The synced event must be emitted before the low-stock alert.
+  const order = room.elder.received.map((entry) => entry.event);
+  assert.ok(
+    order.indexOf(EVENTS.REMINDER_SYNCED) < order.indexOf(EVENTS.LOW_STOCK_ALERT),
+    `unexpected order: ${order.join(',')}`
+  );
+
+  const stored = await pool.query(
+    `SELECT count(*)::int AS c FROM notification
+     WHERE user_id = $1 AND type = 'stock' AND reference_id = $2`,
+    [fixture.elder, reminder.reminder_id]
+  );
+  assert.equal(stored.rows[0].c, 1, 'exactly one low-stock notification row was inserted');
+
+  const emitted = await committedAtEmit();
+  assert.ok(
+    emitted.every((entry) => entry.committed),
+    'emitted before commit'
+  );
+});
+
+test('routine reminders can be dosed live without touching stock or raising an alert', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const created_ = await call('POST', '/api/reminders', mobile(), {
+    elder_id: fixture.elder,
+    type: 'routine',
+    title: 'Socket walk',
+    scheduled_time: '17:00',
+  });
+  assert.equal(created_.status, 201, JSON.stringify(created_.body));
+  const routine = created_.body.reminder ?? created_.body;
+  created.reminders.push(routine.reminder_id);
+  const room = await listeners();
+
+  const res = await call('POST', `/api/reminders/${routine.reminder_id}/log-dose`, elderToken(), {
+    status: 'completed',
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.low_stock, false);
+  await settle();
+
+  assert.equal(eventsOf(room.elder, EVENTS.REMINDER_SYNCED).length, 1);
+  assert.equal(eventsOf(room.elder, EVENTS.LOW_STOCK_ALERT).length, 0);
+  assert.equal(eventsOf(room.linked, EVENTS.LOW_STOCK_ALERT).length, 0);
+});
+
+test('hospital update, duplicate (409) and delete', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const body = (name) => ({
+    elder_id: fixture.elder,
+    name,
+    address: '2 Test Street, Cairo',
+    phone: '0225750001',
+    latitude: 30.06,
+    longitude: 31.24,
+  });
+  const first = await call('POST', '/api/hospitals', mobile(), body('Socket Lifecycle Hospital'));
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const hospitalId = first.body.hospital.hospital_id;
+  created.hospitals.push(hospitalId);
+  const room = await listeners();
+
+  // Duplicate (user_id, name): 409 and nothing is emitted.
+  const duplicate = await call(
+    'POST',
+    '/api/hospitals',
+    mobile(),
+    body('Socket Lifecycle Hospital')
+  );
+  assert.equal(duplicate.status, 409, JSON.stringify(duplicate.body));
+  await settle();
+  for (const who of Object.values(room)) {
+    assert.equal(eventsOf(who, EVENTS.SAVED_HOSPITALS_SYNCED).length, 0);
+  }
+
+  const update = await call('PUT', `/api/hospitals/${hospitalId}`, mobile(), {
+    address: '3 Updated Street, Cairo',
+  });
+  assert.equal(update.status, 200, JSON.stringify(update.body));
+  await settle();
+  for (const who of [room.elder, room.linked, room.optedOut]) {
+    const got = eventsOf(who, EVENTS.SAVED_HOSPITALS_SYNCED);
+    assert.equal(got.length, 1);
+    assert.deepEqual(got[0].payload, { elder_id: fixture.elder });
+  }
+  assert.equal(eventsOf(room.stranger, EVENTS.SAVED_HOSPITALS_SYNCED).length, 0);
+  const row = await pool.query('SELECT address FROM saved_hospital WHERE hospital_id = $1', [
+    hospitalId,
+  ]);
+  assert.equal(row.rows[0].address, '3 Updated Street, Cairo');
+
+  for (const who of Object.values(room)) who.received.length = 0;
+  const removed = await call('DELETE', `/api/hospitals/${hospitalId}`, mobile());
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  await settle();
+  for (const who of [room.elder, room.linked, room.optedOut]) {
+    assert.equal(eventsOf(who, EVENTS.SAVED_HOSPITALS_SYNCED).length, 1);
+  }
+  const gone = await pool.query('SELECT 1 FROM saved_hospital WHERE hospital_id = $1', [
+    hospitalId,
+  ]);
+  assert.equal(gone.rowCount, 0);
+});
+
+test('appointment update and cancel emit flat visit_plan_synced payloads after commit', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const scheduledAt = new Date(Date.now() + 10 * 24 * 3600 * 1000).toISOString();
+  const made = await call('POST', '/api/appointments', mobile(), {
+    elder_id: fixture.elder,
+    doctor_name: 'Dr Lifecycle',
+    scheduled_at: scheduledAt,
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const appointment = made.body.appointment ?? made.body;
+  created.appointments.push(appointment.appointment_id);
+  const room = await listeners();
+
+  const patch = await call('PATCH', `/api/appointments/${appointment.appointment_id}`, mobile(), {
+    doctor_name: 'Dr Renamed',
+  });
+  assert.equal(patch.status, 200, JSON.stringify(patch.body));
+  await settle();
+  for (const who of [room.elder, room.linked, room.optedOut]) {
+    const got = eventsOf(who, EVENTS.VISIT_PLAN_SYNCED);
+    assert.equal(got.length, 1);
+    assert.equal(got[0].payload.appointment_id, appointment.appointment_id);
+    assert.equal(got[0].payload.doctor_name, 'Dr Renamed');
+    assert.equal(got[0].payload.user_id, fixture.elder);
+  }
+  assert.equal(eventsOf(room.stranger, EVENTS.VISIT_PLAN_SYNCED).length, 0);
+
+  for (const who of Object.values(room)) who.received.length = 0;
+  const cancel = await call(
+    'PATCH',
+    `/api/appointments/${appointment.appointment_id}/cancel`,
+    mobile()
+  );
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+  await settle();
+  const cancelled = cancel.body.appointment ?? cancel.body;
+  for (const who of [room.elder, room.linked, room.optedOut]) {
+    const got = eventsOf(who, EVENTS.VISIT_PLAN_SYNCED);
+    assert.equal(got.length, 1);
+    assert.equal(got[0].payload.status, cancelled.status);
+    assert.notEqual(got[0].payload.status, appointment.status);
+  }
+
+  const stored = await pool.query('SELECT status FROM visit_plan WHERE appointment_id = $1', [
+    appointment.appointment_id,
+  ]);
+  assert.equal(stored.rows[0].status, cancelled.status);
+
+  const emitted = await committedAtEmit();
+  assert.ok(
+    emitted.every((entry) => entry.committed),
+    'emitted before commit'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Hospital specialty filter and the appointment upcoming/past split, against
+// real rows of the temporary elder.
+// ---------------------------------------------------------------------------
+
+test('hospital search: the specialty filter matches case-insensitively and excludes the rest', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const make = async (name, specialties) => {
+    const res = await call('POST', '/api/hospitals', mobile(), {
+      elder_id: fixture.elder,
+      name,
+      address: `${name} Street, Cairo`,
+      phone: '0225750002',
+      latitude: 30.05,
+      longitude: 31.23,
+      specialties,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    created.hospitals.push(res.body.hospital.hospital_id);
+    return res.body.hospital.hospital_id;
+  };
+
+  const heart = await make('Socket Heart Clinic', ['Cardiology', 'Internal Medicine']);
+  const brain = await make('Socket Brain Clinic', ['Neurology']);
+  const plain = await make('Socket General Clinic', []);
+
+  const search = async (query) => {
+    const res = await call(
+      'GET',
+      `/api/hospitals/saved?elder_id=${fixture.elder}&${query}`,
+      elderToken()
+    );
+    assert.equal(res.status, 200, `${query}: ${JSON.stringify(res.body)}`);
+    return res.body.saved_hospitals.map((hospital) => hospital.hospital_id);
+  };
+
+  assert.deepEqual(await search('specialty=Cardiology'), [heart]);
+  assert.deepEqual(await search('specialty=cardiology'), [heart], 'case-insensitive');
+  assert.deepEqual(await search('specialty=%20CARDIOLOGY%20'), [heart], 'trimmed');
+  assert.deepEqual(await search('specialty=Internal%20Medicine'), [heart], 'second specialty');
+  assert.deepEqual(await search('specialty=Neurology'), [brain]);
+  assert.deepEqual(await search('specialty=Dermatology'), [], 'no hospital offers it');
+  assert.deepEqual(await search('specialty=Cardio'), [], 'exact name, not a prefix');
+
+  // Combined with q: the intersection only.
+  assert.deepEqual(await search('specialty=Cardiology&q=Heart'), [heart]);
+  assert.deepEqual(await search('specialty=Cardiology&q=Brain'), []);
+
+  // Without the filter all three clinics are returned, ordered by name.
+  assert.deepEqual(await search('q=Clinic'), [brain, plain, heart]);
+
+  // The filter is applied per elder: the unrelated caregiver cannot read it.
+  const stranger = await call(
+    'GET',
+    `/api/hospitals/saved?elder_id=${fixture.elder}&specialty=Cardiology`,
+    familyToken(fixture.stranger, 'mobile')
+  );
+  assert.equal(stranger.status, 403);
+
+  // Malformed filters are rejected, not ignored.
+  for (const bad of ['specialty=', 'specialty=%20', 'specialty=a&specialty=b']) {
+    const res = await call(
+      'GET',
+      `/api/hospitals/saved?elder_id=${fixture.elder}&${bad}`,
+      elderToken()
+    );
+    assert.equal(res.status, 400, bad);
+    assert.equal(res.body.error.code, 'INVALID_HOSPITAL_DATA', bad);
+  }
+});
+
+test('appointments list: upcoming and past split on real rows', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  const day = 24 * 3600 * 1000;
+  const at = (offsetMs) => new Date(Date.now() + offsetMs).toISOString();
+
+  const make = async (doctor, scheduledAt) => {
+    const res = await call('POST', '/api/appointments', mobile(), {
+      elder_id: fixture.elder,
+      doctor_name: doctor,
+      scheduled_at: scheduledAt,
+    });
+    return res;
+  };
+
+  const future = await make('Dr Split Future', at(3 * day));
+  assert.equal(future.status, 201, JSON.stringify(future.body));
+  const futureId = (future.body.appointment ?? future.body).appointment_id;
+  created.appointments.push(futureId);
+
+  const soon = await make('Dr Split Soon', at(60 * 1000));
+  assert.equal(soon.status, 201, JSON.stringify(soon.body));
+  const soonId = (soon.body.appointment ?? soon.body).appointment_id;
+  created.appointments.push(soonId);
+
+  const cancelled = await make('Dr Split Cancelled', at(5 * day));
+  assert.equal(cancelled.status, 201, JSON.stringify(cancelled.body));
+  const cancelledId = (cancelled.body.appointment ?? cancelled.body).appointment_id;
+  created.appointments.push(cancelledId);
+  const cancel = await call('PATCH', `/api/appointments/${cancelledId}/cancel`, mobile());
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+
+  // A visit whose time has already passed (inserted directly: the API does not
+  // accept past dates to create) and a completed one in the future.
+  const past = await pool.query(
+    `INSERT INTO visit_plan (user_id, doctor_name, scheduled_at, status, created_by_caregiver_id)
+     VALUES ($1, 'Dr Split Past', now() - interval '2 days', 'upcoming', $2)
+     RETURNING appointment_id`,
+    [fixture.elder, fixture.linked]
+  );
+  const pastId = past.rows[0].appointment_id;
+  created.appointments.push(pastId);
+
+  const completed = await pool.query(
+    `INSERT INTO visit_plan (user_id, doctor_name, scheduled_at, status, created_by_caregiver_id)
+     VALUES ($1, 'Dr Split Completed', now() + interval '4 days', 'completed', $2)
+     RETURNING appointment_id`,
+    [fixture.elder, fixture.linked]
+  );
+  const completedId = completed.rows[0].appointment_id;
+  created.appointments.push(completedId);
+
+  const res = await call('GET', `/api/appointments?elder_id=${fixture.elder}`, elderToken());
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+
+  const upcomingIds = res.body.upcoming.map((appointment) => appointment.appointment_id);
+  const pastIds = res.body.past.map((appointment) => appointment.appointment_id);
+
+  assert.ok(upcomingIds.includes(futureId), 'future upcoming visit');
+  assert.ok(upcomingIds.includes(soonId), 'a visit one minute ahead is still upcoming');
+  for (const id of [cancelledId, pastId, completedId]) {
+    assert.ok(!upcomingIds.includes(id), `${id} must not be upcoming`);
+    assert.ok(pastIds.includes(id), `${id} must be in past`);
+  }
+  assert.ok(!pastIds.includes(futureId) && !pastIds.includes(soonId));
+
+  // Every id appears exactly once across the two lists, upcoming ascending.
+  const everything = [...upcomingIds, ...pastIds];
+  assert.equal(new Set(everything).size, everything.length);
+  const times = res.body.upcoming.map((appointment) => Date.parse(appointment.scheduled_at));
+  assert.deepEqual(
+    times,
+    [...times].sort((a, b) => a - b)
+  );
+});

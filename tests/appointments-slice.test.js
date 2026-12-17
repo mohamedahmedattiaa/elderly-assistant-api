@@ -191,3 +191,46 @@ test('service: unknown hospital and missing/non-upcoming appointment keep their 
     (e) => e.status === 404 && e.code === 'APPOINTMENT_NOT_FOUND'
   );
 });
+
+test('list split: only future, still-upcoming visits are upcoming; the boundary instant counts as upcoming', async (t) => {
+  const NOW = Date.parse('2026-11-01T09:30:00.000Z');
+  t.mock.method(Date, 'now', () => NOW);
+
+  const row = (id, scheduledAt, status = 'upcoming') => ({
+    appointment_id: id,
+    scheduled_at: scheduledAt,
+    status,
+  });
+  const rows = [
+    row('long-ago', '2026-10-01T09:30:00.000Z'),
+    row('one-ms-before', new Date(NOW - 1).toISOString()),
+    row('exactly-now', new Date(NOW).toISOString()),
+    row('one-ms-after', new Date(NOW + 1).toISOString()),
+    row('next-week', '2026-11-08T09:30:00.000Z'),
+    row('cancelled-future', '2026-11-05T09:30:00.000Z', 'cancelled'),
+    row('completed-future', '2026-11-06T09:30:00.000Z', 'completed'),
+    row('cancelled-past', '2026-10-05T09:30:00.000Z', 'cancelled'),
+  ];
+
+  const service = createAppointmentsService({
+    repo: { listAppointmentsForElder: async () => rows },
+  });
+  const { upcoming, past } = await service.listAppointments(ELDER);
+
+  assert.deepEqual(
+    upcoming.map((appointment) => appointment.appointment_id),
+    ['exactly-now', 'one-ms-after', 'next-week']
+  );
+  assert.deepEqual(
+    past.map((appointment) => appointment.appointment_id),
+    ['long-ago', 'one-ms-before', 'cancelled-future', 'completed-future', 'cancelled-past']
+  );
+  assert.equal(upcoming.length + past.length, rows.length, 'every row lands in exactly one list');
+});
+
+test('list split: no appointments gives two empty arrays', async () => {
+  const service = createAppointmentsService({
+    repo: { listAppointmentsForElder: async () => [] },
+  });
+  assert.deepEqual(await service.listAppointments(ELDER), { upcoming: [], past: [] });
+});
