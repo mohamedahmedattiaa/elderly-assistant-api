@@ -11,6 +11,7 @@ export const keys = Object.freeze({
   userRefreshSet: (userId) => `rt:user:${userId}`,
   idem: (userId, route, key) => `idem:${userId}:${route}:${key}`,
   sosState: (sosId) => `sos:${sosId}:state`,
+  voiceRate: (userId) => `rl:voice:${userId}`,
 });
 
 export function createRedisClient(url = process.env.REDIS_URL || 'redis://localhost:6379') {

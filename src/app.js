@@ -31,6 +31,7 @@ import {
 } from './features/locations/locations-routes.js';
 import { createNotificationsRouter } from './features/notifications/notifications-routes.js';
 import { createWayHomeRouter } from './features/way-home/way-home-routes.js';
+import { createMeVoiceSettingsRouter, createVoiceRouter } from './features/voice/voice-routes.js';
 
 export function createApp({
   socket = createNoopSocketGateway(),
@@ -51,6 +52,8 @@ export function createApp({
   notificationsRouter = createNotificationsRouter(),
   wayHomeRouter = createWayHomeRouter(),
   homeAddressRouter = createHomeAddressRouter({ socket }),
+  voiceRouter = createVoiceRouter({ socket }),
+  meVoiceSettingsRouter = createMeVoiceSettingsRouter(),
 } = {}) {
   const app = express();
 
@@ -94,6 +97,10 @@ export function createApp({
   app.use('/api/locations', locationsRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/way-home', wayHomeRouter);
+
+  // Demo 5
+  app.use('/api/voice', voiceRouter);
+  app.use('/api/me', meVoiceSettingsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

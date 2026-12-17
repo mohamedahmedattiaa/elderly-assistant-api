@@ -1,0 +1,23 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "rafiq-care",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-17",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true,
+    },
+  },
+  "vars": {
+    "ENVIRONMENT": "dev",
+    "BACKEND_ORIGIN": "",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rafiq-care-db",
+      "database_id": "acba4418-0d68-4b37-98a6-d0cfc65e5caa",
+    },
+  ],
+}
