@@ -25,11 +25,11 @@ export const envSchema = z
     JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
     JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
     SMS_PROVIDER: z.enum(['dev', 'twilio', 'smsmisr']).default('dev'),
-    SMSMISR_USERNAME: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
-    SMSMISR_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    SMSMISR_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    SMSMISR_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     SMSMISR_SENDER: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
-    SMSMISR_TEMPLATE: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
-    SMSMISR_ENVIRONMENT: z.preprocess(emptyToUndefined, z.enum(['1', '2']).optional()),
+    SMSMISR_TEMPLATE_CODE: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    SMSMISR_ENVIRONMENT: z.preprocess(emptyToUndefined, z.enum(['live', 'sandbox']).optional()),
     SOS_ESCALATION_DELAY_MS: z.coerce.number().int().min(100).max(120000).default(12000),
     // Optional: medication box scanning (POST /api/reminders/scan-box). Without
     // AI_SERVICE_URL or SERVICE_KEY the endpoint answers 503 AI_SERVICE_NOT_CONFIGURED.
@@ -43,7 +43,7 @@ export const envSchema = z
   })
   .superRefine((data, ctx) => {
     if (data.SMS_PROVIDER === 'smsmisr') {
-      for (const key of ['SMSMISR_USERNAME', 'SMSMISR_PASSWORD', 'SMSMISR_SENDER']) {
+      for (const key of ['SMSMISR_CLIENT_ID', 'SMSMISR_API_KEY', 'SMSMISR_SENDER']) {
         if (!data[key]) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
