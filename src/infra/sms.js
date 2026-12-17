@@ -1,21 +1,23 @@
+import { toWesternDigits } from '../middleware/normalize-phone.js';
+
 const TWILIO_TIMEOUT_MS = 10_000;
 const SMSMISR_TIMEOUT_MS = 10_000;
 const SMSMISR_SMS_URL = 'https://smsmisr.com/api/SMS/';
 const SMSMISR_OTP_URL = 'https://smsmisr.com/api/OTP/';
-const SMSMISR_SUCCESS_CODES = new Set(['1901', '4901']);
+const SMSMISR_EGYPT_MOBILE_REGEX = /^201[0125]\d{8}$/;
 
 export function formatEgyptMobileForSmsMisr(phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (digits.startsWith('0020')) {
-    return digits.slice(2);
+  const normalized = toWesternDigits(String(phone || '')).replace(/\D/g, '');
+  if (normalized.startsWith('0020')) {
+    return normalized.slice(2);
   }
-  if (digits.startsWith('20')) {
-    return digits;
+  if (normalized.startsWith('20')) {
+    return normalized;
   }
-  if (digits.startsWith('01') && digits.length === 11) {
-    return `2${digits}`;
+  if (normalized.startsWith('01') && normalized.length === 11) {
+    return `2${normalized}`;
   }
-  return digits;
+  return normalized;
 }
 
 const providerFactories = {
@@ -67,16 +69,25 @@ const providerFactories = {
         throw new Error('SMSMisr credentials are not configured');
       }
 
+      if (!text || !String(text).trim()) {
+        throw new Error('SMS text is required');
+      }
+
       const mobile = formatEgyptMobileForSmsMisr(phone);
+      if (!SMSMISR_EGYPT_MOBILE_REGEX.test(mobile)) {
+        throw new Error('Valid Egyptian mobile number is required for SMSMisr');
+      }
+
       const environment = String(config.SMSMISR_ENVIRONMENT || '2');
       const template = config.SMSMISR_TEMPLATE;
-      const otpMatch = String(text || '').match(/\b(\d{6})\b/);
+      const otpMatch = String(text).match(/\b(\d{6})\b/);
+      const isOtp = Boolean(template && otpMatch);
       const fetchFn = config.fetchImpl || fetch;
 
       let endpoint = SMSMISR_SMS_URL;
       let payload;
 
-      if (template && otpMatch) {
+      if (isOtp) {
         endpoint = SMSMISR_OTP_URL;
         payload = {
           environment,
@@ -88,7 +99,7 @@ const providerFactories = {
           otp: otpMatch[1],
         };
       } else {
-        const isArabic = /[\u0600-\u06FF]/.test(String(text || ''));
+        const isArabic = /[\u0600-\u06FF]/.test(String(text));
         payload = {
           environment,
           username,
@@ -96,7 +107,7 @@ const providerFactories = {
           sender,
           mobile,
           language: isArabic ? '2' : '1',
-          message: String(text || ''),
+          message: String(text),
         };
       }
 
@@ -120,7 +131,8 @@ const providerFactories = {
       }
 
       const code = String(data?.code ?? '');
-      if (!SMSMISR_SUCCESS_CODES.has(code)) {
+      const expectedCode = isOtp ? '4901' : '1901';
+      if (code !== expectedCode) {
         throw new Error(`SMSMisr delivery failed (code ${code || 'unknown'}): ${raw}`);
       }
     },
