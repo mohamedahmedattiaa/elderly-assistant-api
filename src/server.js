@@ -39,6 +39,7 @@ activeApp = createApp({
   sosQueue,
   emergencyService,
   escalationDelayMs: env.SOS_ESCALATION_DELAY_MS,
+  demoReturnOtp: env.SMS_PROVIDER === 'dev' && env.DEMO_RETURN_OTP,
 });
 
 let inlineWorker = null;

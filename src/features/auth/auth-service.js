@@ -47,6 +47,7 @@ export function createAuthService({
   otpStore,
   refreshStore,
   withTransaction,
+  demoReturnOtp = false,
 }) {
   async function issueSession(user, clientType = 'mobile') {
     const publicUser = toPublicUser(user);
@@ -132,6 +133,7 @@ export function createAuthService({
         pairing_code: user.pairing_code ?? null,
         otp_sent: true,
         otp_expires_in_seconds: OTP_TTL_SECONDS,
+        ...(demoReturnOtp ? { dev_otp: otp } : {}),
       };
     },
 
@@ -247,14 +249,16 @@ export function createAuthService({
       await otpStore.assertRateLimit(phone);
 
       const user = await repo.findByPhone(phone);
+      let devOtp;
       if (user) {
-        const otp = await otpStore.create(phone, 'password_reset');
-        await sms.send(phone, `Rafiq password reset code: ${otp}`);
+        devOtp = await otpStore.create(phone, 'password_reset');
+        await sms.send(phone, `Rafiq password reset code: ${devOtp}`);
       }
 
       return {
         otp_sent: true,
         otp_expires_in_seconds: OTP_TTL_SECONDS,
+        ...(demoReturnOtp && devOtp ? { dev_otp: devOtp } : {}),
       };
     },
 

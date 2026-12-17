@@ -12,7 +12,7 @@ import { optionalAuth } from '../../middleware/auth.js';
 
 export { createJwtTokenProvider, createRedisOtpStore, createRedisRefreshStore };
 
-export function createDefaultAuthService() {
+export function createDefaultAuthService({ demoReturnOtp = false } = {}) {
   return createAuthService({
     repo,
     sms,
@@ -24,11 +24,13 @@ export function createDefaultAuthService() {
     otpStore: createRedisOtpStore(),
     refreshStore: createRedisRefreshStore(),
     withTransaction,
+    demoReturnOtp,
   });
 }
 
 export function createAuthRouter({
-  service = createDefaultAuthService(),
+  demoReturnOtp = false,
+  service = createDefaultAuthService({ demoReturnOtp }),
   optionalAuthMiddleware = optionalAuth,
 } = {}) {
   const router = Router();

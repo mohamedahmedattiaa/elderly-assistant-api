@@ -6,6 +6,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
+import { parseEnv } from '../src/config/env.js';
 import { withTransaction } from '../src/infra/db.js';
 import { EVENTS } from '../src/infra/events.js';
 import { createJwtTokenProvider, verifyAccessToken } from '../src/infra/jwt.js';
@@ -442,6 +443,77 @@ describe('DEMO-2: Auth endpoints (7 flows, verification gate, Bearer logout, rot
       refreshStore.consume('hash-1'),
     ]);
     assert.equal(Boolean(first) !== Boolean(second), true);
+  });
+
+  it('guards dev_otp behind DEMO_RETURN_OTP (false omits, true returns 6-digit code cleanly)', async () => {
+    const existingPhone = '+201001234567';
+    const makeDeps = () => ({
+      repo: {
+        async findByPhone(phone) {
+          return phone === existingPhone
+            ? { user_id: 'u1', role: 'elder', phone: existingPhone }
+            : null;
+        },
+        async createElder() {
+          return {
+            user_id: 'u2',
+            role: 'elder',
+            phone: '+201009998877',
+            pairing_code: '654321',
+          };
+        },
+      },
+      sms: { async send() {} },
+      hasher: { hash: async () => 'hashed', compare: async () => false },
+      tokens: createJwtTokenProvider({
+        accessSecret: 'secret-1234567890123456',
+        refreshSecret: 'refresh-1234567890123456',
+      }),
+      otpStore: {
+        async assertRateLimit() {},
+        async create() {
+          return '482910';
+        },
+      },
+      refreshStore: { async save() {} },
+      withTransaction: async (fn) => fn({}),
+    });
+
+    const hiddenService = createAuthService(makeDeps());
+    const hiddenReg = await hiddenService.register({
+      name: 'Hidden',
+      phone: '+201009998877',
+      password: 'Password@123',
+      role: 'elder',
+    });
+    assert.equal('dev_otp' in hiddenReg, false);
+
+    const hiddenForgot = await hiddenService.forgotPassword({ phone: existingPhone });
+    assert.equal('dev_otp' in hiddenForgot, false);
+
+    const demoService = createAuthService({ ...makeDeps(), demoReturnOtp: true });
+    const demoReg = await demoService.register({
+      name: 'Demo',
+      phone: '+201009998877',
+      password: 'Password@123',
+      role: 'elder',
+    });
+    assert.equal(demoReg.dev_otp, '482910');
+
+    const demoForgotExisting = await demoService.forgotPassword({ phone: existingPhone });
+    assert.equal(demoForgotExisting.dev_otp, '482910');
+
+    const demoForgotMissing = await demoService.forgotPassword({ phone: '+201555000111' });
+    assert.equal('dev_otp' in demoForgotMissing, false);
+
+    const baseEnv = {
+      DATABASE_URL: 'postgresql://rafiq:pass@localhost:5432/rafiq_demo',
+      REDIS_URL: 'redis://localhost:6379',
+      JWT_SECRET: 'test-access-secret-123456',
+      JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
+    };
+    assert.equal(parseEnv(baseEnv).DEMO_RETURN_OTP, false);
+    assert.equal(parseEnv({ ...baseEnv, DEMO_RETURN_OTP: 'true' }).DEMO_RETURN_OTP, true);
   });
 });
 

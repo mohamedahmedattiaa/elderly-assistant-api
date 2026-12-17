@@ -25,6 +25,10 @@ export const envSchema = z
     JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
     JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
     SMS_PROVIDER: z.enum(['dev', 'twilio', 'smsmisr']).default('dev'),
+    DEMO_RETURN_OTP: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
     SMSMISR_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     SMSMISR_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     SMSMISR_SENDER: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
