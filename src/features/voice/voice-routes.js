@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { createFastApiClient } from '../../infra/ai/fastApiClient.js';
-import { connectRedis, redis } from '../../infra/redis.js';
+import { connectRedis, keys, redis } from '../../infra/redis.js';
 import { createNoopSocketGateway } from '../../infra/socket.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/error-handler.js';
@@ -13,7 +13,7 @@ import { createVoiceService } from './voice-service.js';
 export function createVoiceRateLimiter({ client = redis, limit = 30, windowSeconds = 60 } = {}) {
   return async (req, _res, next) => {
     const userId = req.user?.user_id || req.ip || 'anonymous';
-    const key = `rl:voice:${userId}`;
+    const key = keys.voiceRate(userId);
 
     try {
       await connectRedis(client);

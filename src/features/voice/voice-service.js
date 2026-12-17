@@ -174,7 +174,7 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
         }
       }
 
-      if (intent === 'CALL_FAMILY' && clientAction) {
+      if (intent === 'CALL_FAMILY' && clientAction && typeof clientAction === 'object') {
         const contactId = entities.contact_id || clientAction.contact_id;
         if (contactId) {
           const phone = await repo.findContactPhoneById(elderId, contactId);
