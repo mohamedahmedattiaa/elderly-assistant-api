@@ -23,7 +23,12 @@ export const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters'),
   JWT_ACCESS_EXPIRES_IN: z.string().min(1).default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
-  SMS_PROVIDER: z.enum(['dev', 'twilio']).default('dev'),
+  SMS_PROVIDER: z.enum(['dev', 'twilio', 'smsmisr']).default('dev'),
+  SMSMISR_USERNAME: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SMSMISR_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SMSMISR_SENDER: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SMSMISR_TEMPLATE: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SMSMISR_ENVIRONMENT: z.preprocess(emptyToUndefined, z.enum(['1', '2']).optional()),
   SOS_ESCALATION_DELAY_MS: z.coerce.number().int().min(100).max(120000).default(12000),
   // Optional: medication box scanning (POST /api/reminders/scan-box). Without
   // AI_SERVICE_URL or SERVICE_KEY the endpoint answers 503 AI_SERVICE_NOT_CONFIGURED.
