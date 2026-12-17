@@ -6,6 +6,12 @@ export const DEFAULT_ESCALATION_DELAY_MS = 12_000;
 export function parseRedisConnection(redisUrl = process.env.REDIS_URL || 'redis://localhost:6379') {
   const parsed = new URL(redisUrl);
   const dbPath = parsed.pathname.replace('/', '');
+  const familyParam = parsed.searchParams.get('family');
+  const familyOption = ['0', '4', '6'].includes(familyParam)
+    ? { family: Number(familyParam) }
+    : parsed.hostname.endsWith('.railway.internal')
+      ? { family: 0 }
+      : {};
 
   return {
     host: parsed.hostname || 'localhost',
@@ -14,6 +20,7 @@ export function parseRedisConnection(redisUrl = process.env.REDIS_URL || 'redis:
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     db: dbPath ? Number(dbPath) : 0,
     tls: parsed.protocol === 'rediss:' ? {} : undefined,
+    ...familyOption,
     maxRetriesPerRequest: null,
   };
 }
