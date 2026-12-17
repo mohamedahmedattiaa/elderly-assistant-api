@@ -7,12 +7,11 @@ export function parseRedisConnection(redisUrl = process.env.REDIS_URL || 'redis:
   const parsed = new URL(redisUrl);
   const dbPath = parsed.pathname.replace('/', '');
   const familyParam = parsed.searchParams.get('family');
-  const familyOption =
-    familyParam !== null
-      ? { family: Number(familyParam) }
-      : parsed.hostname.endsWith('.railway.internal')
-        ? { family: 0 }
-        : {};
+  const familyOption = ['0', '4', '6'].includes(familyParam)
+    ? { family: Number(familyParam) }
+    : parsed.hostname.endsWith('.railway.internal')
+      ? { family: 0 }
+      : {};
 
   return {
     host: parsed.hostname || 'localhost',

@@ -6,8 +6,11 @@ const DEFAULT_POOL_CONFIG = Object.freeze({
   idleTimeoutMillis: 30000,
 });
 
-function shouldUseSsl(url) {
-  if (process.env.DATABASE_SSL === 'true') {
+export function shouldUseSsl(url, envSource = process.env) {
+  if (envSource.DATABASE_SSL === 'false') {
+    return false;
+  }
+  if (envSource.DATABASE_SSL === 'true') {
     return true;
   }
   if (typeof url !== 'string' || !url) {

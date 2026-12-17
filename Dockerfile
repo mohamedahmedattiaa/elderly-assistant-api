@@ -16,4 +16,4 @@ USER node
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "node db/migrate.js && node src/server.js"]
+CMD ["sh", "-c", "node db/migrate.js && exec node src/server.js"]

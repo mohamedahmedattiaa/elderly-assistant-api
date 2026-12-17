@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
 import { parseEnv } from '../src/config/env.js';
+import { shouldUseSsl } from '../src/infra/db.js';
 import { EVENTS } from '../src/infra/events.js';
 import { verifyAccessToken } from '../src/infra/jwt.js';
 import { escalationJobId, parseRedisConnection } from '../src/infra/jobs/sos-queue.js';
@@ -457,6 +458,29 @@ describe('DEMO-4: BullMQ helpers, Socket emitter guard, env & migration 002', ()
     assert.equal(conn.db, 2);
     assert.deepEqual(conn.tls, {});
     assert.equal(conn.maxRetriesPerRequest, null);
+
+    // Railway internal host enables dual-stack family: 0 automatically
+    const railwayConn = parseRedisConnection('redis://default:pw@redis.railway.internal:6379');
+    assert.equal(railwayConn.family, 0);
+
+    // Explicit valid ?family=0/4/6 honored; invalid ?family= ignored
+    assert.equal(parseRedisConnection('redis://localhost:6379?family=6').family, 6);
+    assert.equal(parseRedisConnection('redis://localhost:6379?family=').family, undefined);
+    assert.equal(parseRedisConnection('redis://localhost:6379?family=abc').family, undefined);
+  });
+
+  it('auto-detects cloud Postgres SSL and honors explicit DATABASE_SSL overrides', () => {
+    assert.equal(shouldUseSsl('postgresql://u:p@db.abc.supabase.co:5432/postgres', {}), true);
+    assert.equal(shouldUseSsl('postgresql://u:p@localhost:5432/db?sslmode=require', {}), true);
+    assert.equal(
+      shouldUseSsl('postgresql://u:p@localhost:5432/db', { DATABASE_SSL: 'true' }),
+      true
+    );
+    assert.equal(
+      shouldUseSsl('postgresql://u:p@db.abc.supabase.co:5432/postgres', { DATABASE_SSL: 'false' }),
+      false
+    );
+    assert.equal(shouldUseSsl('postgresql://u:p@localhost:5432/db', {}), false);
   });
 
   it('rejects unregistered event names in createRedisSocketEmitter', () => {
