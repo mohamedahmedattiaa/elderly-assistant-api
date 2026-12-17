@@ -1,23 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import { toWesternDigits } from '../middleware/normalize-phone.js';
 
 const TWILIO_TIMEOUT_MS = 10_000;
 const SMSMISR_TIMEOUT_MS = 10_000;
-const SMSMISR_SMS_URL = 'https://smsmisr.com/api/SMS/';
-const SMSMISR_OTP_URL = 'https://smsmisr.com/api/OTP/';
-const SMSMISR_EGYPT_MOBILE_REGEX = /^201[0125]\d{8}$/;
+const SMSMISR_LIVE_BASE_URL = 'https://api.smsmisr.com/api/v2';
+const SMSMISR_SANDBOX_BASE_URL = 'https://api.smsmisr.com/sandbox/api/v2';
+const SMSMISR_EGYPT_E164_REGEX = /^\+201[0125]\d{8}$/;
+const SMSMISR_SANDBOX_TEST_NUMBER = '+12025550123';
 
 export function formatEgyptMobileForSmsMisr(phone) {
   const normalized = toWesternDigits(String(phone || '')).replace(/\D/g, '');
+  if (!normalized) {
+    return '';
+  }
   if (normalized.startsWith('0020')) {
-    return normalized.slice(2);
+    return `+${normalized.slice(2)}`;
   }
   if (normalized.startsWith('20')) {
-    return normalized;
+    return `+${normalized}`;
   }
   if (normalized.startsWith('01') && normalized.length === 11) {
-    return `2${normalized}`;
+    return `+2${normalized}`;
   }
-  return normalized;
+  return `+${normalized}`;
 }
 
 const providerFactories = {
@@ -61,11 +66,11 @@ const providerFactories = {
 
   smsmisr: (config) => ({
     async send(phone, text) {
-      const username = config.SMSMISR_USERNAME;
-      const password = config.SMSMISR_PASSWORD;
+      const clientId = config.SMSMISR_CLIENT_ID;
+      const apiKey = config.SMSMISR_API_KEY;
       const sender = config.SMSMISR_SENDER;
 
-      if (!username || !password || !sender) {
+      if (!clientId || !apiKey || !sender) {
         throw new Error('SMSMisr credentials are not configured');
       }
 
@@ -73,47 +78,51 @@ const providerFactories = {
         throw new Error('SMS text is required');
       }
 
-      const mobile = formatEgyptMobileForSmsMisr(phone);
-      if (!SMSMISR_EGYPT_MOBILE_REGEX.test(mobile)) {
+      const environment = config.SMSMISR_ENVIRONMENT === 'live' ? 'live' : 'sandbox';
+      const to = formatEgyptMobileForSmsMisr(phone);
+      const isAllowedRecipient =
+        SMSMISR_EGYPT_E164_REGEX.test(to) ||
+        (environment === 'sandbox' && to === SMSMISR_SANDBOX_TEST_NUMBER);
+
+      if (!isAllowedRecipient) {
         throw new Error('Valid Egyptian mobile number is required for SMSMisr');
       }
 
-      const environment = String(config.SMSMISR_ENVIRONMENT || '2');
-      const template = config.SMSMISR_TEMPLATE;
+      const baseUrl = environment === 'live' ? SMSMISR_LIVE_BASE_URL : SMSMISR_SANDBOX_BASE_URL;
       const otpMatch = String(text).match(/\b(\d{6})\b/);
-      const isOtp = Boolean(template && otpMatch);
       const fetchFn = config.fetchImpl || fetch;
 
-      let endpoint = SMSMISR_SMS_URL;
+      let endpoint;
       let payload;
 
-      if (isOtp) {
-        endpoint = SMSMISR_OTP_URL;
+      if (otpMatch) {
+        endpoint = `${baseUrl}/otp`;
+        const isArabic = /[\u0600-\u06FF]/.test(String(text));
+        const templateCode = config.SMSMISR_TEMPLATE_CODE || (isArabic ? 'sys-ar' : 'sys-en');
         payload = {
-          environment,
-          username,
-          password,
           sender,
-          mobile,
-          template,
-          otp: otpMatch[1],
+          to,
+          templateCode,
+          code: otpMatch[1],
         };
       } else {
-        const isArabic = /[\u0600-\u06FF]/.test(String(text));
+        endpoint = `${baseUrl}/messages`;
         payload = {
-          environment,
-          username,
-          password,
           sender,
-          mobile,
-          language: isArabic ? '2' : '1',
-          message: String(text),
+          to,
+          text: String(text),
         };
       }
 
       const res = await fetchFn(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'X-Client-Id': clientId,
+          Authorization: `Bearer ${apiKey}`,
+          'Idempotency-Key': randomUUID(),
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(SMSMISR_TIMEOUT_MS),
       });
@@ -123,17 +132,10 @@ const providerFactories = {
         throw new Error(`SMSMisr request failed (${res.status}): ${raw}`);
       }
 
-      let data;
       try {
-        data = JSON.parse(raw);
+        JSON.parse(raw);
       } catch {
         throw new Error(`SMSMisr returned invalid JSON: ${raw}`);
-      }
-
-      const code = String(data?.code ?? '');
-      const expectedCode = isOtp ? '4901' : '1901';
-      if (code !== expectedCode) {
-        throw new Error(`SMSMisr delivery failed (code ${code || 'unknown'}): ${raw}`);
       }
     },
   }),
