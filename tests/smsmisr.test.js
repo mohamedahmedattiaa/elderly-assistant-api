@@ -16,7 +16,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
   });
 
   it('validates credentials, text, Egyptian mobile, and sandbox test number before calling fetch', async () => {
-    const missingCreds = createSmsProvider('smsmisr', { SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE' });
+    const missingCreds = createSmsProvider('smsmisr', { SMSMISR_CLIENT_ID: 'test-client-id' });
     await assert.rejects(
       () => missingCreds.send('+201001234567', 'Rafiq code: 123456'),
       /credentials/
@@ -24,7 +24,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
 
     let fetchCalled = false;
     const liveProvider = createSmsProvider('smsmisr', {
-      SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE',
+      SMSMISR_CLIENT_ID: 'test-client-id',
       SMSMISR_API_KEY: 'live-secret-key',
       SMSMISR_SENDER: 'Rafiq',
       SMSMISR_ENVIRONMENT: 'live',
@@ -63,7 +63,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
   it('sends OTP via POST /v2/otp with auth headers, auto sys-ar/sys-en, and custom templateCode', async () => {
     const calls = [];
     const provider = createSmsProvider('smsmisr', {
-      SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE',
+      SMSMISR_CLIENT_ID: 'test-client-id',
       SMSMISR_API_KEY: 'secret-api-key',
       SMSMISR_SENDER: 'Rafiq',
       SMSMISR_ENVIRONMENT: 'live',
@@ -75,7 +75,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
 
     await provider.send('٠١٠٠١٢٣٤٥٦٧', 'Rafiq verification code: 482910');
     assert.equal(calls[0].url, 'https://api.smsmisr.com/api/v2/otp');
-    assert.equal(calls[0].headers['X-Client-Id'], 'COHN44FUDBYOVOE');
+    assert.equal(calls[0].headers['X-Client-Id'], 'test-client-id');
     assert.equal(calls[0].headers.Authorization, 'Bearer secret-api-key');
     assert.match(calls[0].headers['Idempotency-Key'], UUID_REGEX);
     assert.equal(calls[0].headers.Accept, 'application/json');
@@ -92,7 +92,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
     assert.equal(calls[1].body.code, '654321');
 
     const customTplProvider = createSmsProvider('smsmisr', {
-      SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE',
+      SMSMISR_CLIENT_ID: 'test-client-id',
       SMSMISR_API_KEY: 'secret-api-key',
       SMSMISR_SENDER: 'Rafiq',
       SMSMISR_TEMPLATE_CODE: 'custom-tpl-01',
@@ -111,7 +111,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
   it('sends standard SMS via POST /v2/messages and handles HTTP 500 & invalid JSON', async () => {
     const calls = [];
     const smsProvider = createSmsProvider('smsmisr', {
-      SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE',
+      SMSMISR_CLIENT_ID: 'test-client-id',
       SMSMISR_API_KEY: 'secret-api-key',
       SMSMISR_SENDER: 'Rafiq',
       SMSMISR_ENVIRONMENT: 'live',
@@ -128,6 +128,33 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
       to: '+201555667788',
       text: 'SOS alert from Fatima at home',
     });
+
+    // Non-OTP message containing a 6-digit number should stay on /messages
+    await smsProvider.send('+201555667788', 'SOS alert from Fatima, building 123456');
+    assert.equal(calls[1].url, 'https://api.smsmisr.com/api/v2/messages');
+    assert.equal(calls[1].body.text, 'SOS alert from Fatima, building 123456');
+
+    const failSuccessProvider = createSmsProvider('smsmisr', {
+      SMSMISR_CLIENT_ID: 'c',
+      SMSMISR_API_KEY: 'k',
+      SMSMISR_SENDER: 's',
+      fetchImpl: async () => Response.json({ success: false, error: 'insufficient credit' }),
+    });
+    await assert.rejects(
+      () => failSuccessProvider.send('+201001234567', 'Rafiq code: 123456'),
+      /delivery failed/
+    );
+
+    const failStatusProvider = createSmsProvider('smsmisr', {
+      SMSMISR_CLIENT_ID: 'c',
+      SMSMISR_API_KEY: 'k',
+      SMSMISR_SENDER: 's',
+      fetchImpl: async () => Response.json({ id: 'msg-2', status: 'failed' }),
+    });
+    await assert.rejects(
+      () => failStatusProvider.send('+201001234567', 'Rafiq code: 123456'),
+      /delivery failed/
+    );
 
     const httpErrorProvider = createSmsProvider('smsmisr', {
       SMSMISR_CLIENT_ID: 'c',
@@ -171,7 +198,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
       JWT_SECRET: 'test-access-secret-123456',
       JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
       SMS_PROVIDER: 'smsmisr',
-      SMSMISR_CLIENT_ID: 'COHN44FUDBYOVOE',
+      SMSMISR_CLIENT_ID: 'test-client-id',
       SMSMISR_API_KEY: 'secret-api-key',
       SMSMISR_SENDER: 'Rafiq',
       SMSMISR_TEMPLATE_CODE: 'sys-ar',
@@ -179,7 +206,7 @@ describe('SMSMisr Egypt SMS & OTP provider (API v2)', () => {
     });
 
     assert.equal(env.SMS_PROVIDER, 'smsmisr');
-    assert.equal(env.SMSMISR_CLIENT_ID, 'COHN44FUDBYOVOE');
+    assert.equal(env.SMSMISR_CLIENT_ID, 'test-client-id');
     assert.equal(env.SMSMISR_TEMPLATE_CODE, 'sys-ar');
     assert.equal(env.SMSMISR_ENVIRONMENT, 'sandbox');
   });

@@ -89,7 +89,7 @@ const providerFactories = {
       }
 
       const baseUrl = environment === 'live' ? SMSMISR_LIVE_BASE_URL : SMSMISR_SANDBOX_BASE_URL;
-      const otpMatch = String(text).match(/\b(\d{6})\b/);
+      const otpMatch = String(text).match(/(?:code|otp|رمز|كود)[^\d]{0,40}(\d{6})\b/i);
       const fetchFn = config.fetchImpl || fetch;
 
       let endpoint;
@@ -132,10 +132,15 @@ const providerFactories = {
         throw new Error(`SMSMisr request failed (${res.status}): ${raw}`);
       }
 
+      let data;
       try {
-        JSON.parse(raw);
+        data = JSON.parse(raw);
       } catch {
         throw new Error(`SMSMisr returned invalid JSON: ${raw}`);
+      }
+
+      if (data?.success === false || data?.status === 'failed') {
+        throw new Error(`SMSMisr delivery failed: ${raw}`);
       }
     },
   }),
