@@ -6,7 +6,7 @@ function jsonResponse(payload, status = 200) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, _ctx, fetchImpl = fetch) {
     const url = new URL(request.url);
 
     if (url.pathname === '/health' && request.method === 'GET') {
@@ -35,14 +35,33 @@ export default {
         );
       }
 
+      const headers = new Headers(request.headers);
+      headers.delete('host');
+      headers.set('x-forwarded-host', url.host);
+      headers.set('x-forwarded-proto', url.protocol.replace(':', ''));
+
       const targetUrl = `${origin}${url.pathname}${url.search}`;
       const proxyRequest = new Request(targetUrl, {
         method: request.method,
-        headers: request.headers,
+        headers,
         body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
         redirect: 'manual',
       });
-      return fetch(proxyRequest);
+
+      try {
+        return await fetchImpl(proxyRequest);
+      } catch {
+        return jsonResponse(
+          {
+            error: {
+              code: 'BACKEND_UNAVAILABLE',
+              message_ar: 'تعذر الاتصال بالخادم الخلفي حالياً',
+              message_en: 'Upstream backend service is currently unavailable',
+            },
+          },
+          503
+        );
+      }
     }
 
     return jsonResponse(

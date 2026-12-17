@@ -1,4 +1,5 @@
 import { query, withTransaction } from '../../infra/db.js';
+import { UUID_REGEX } from '../../utils/validate.js';
 
 export function createVoiceRepository({ queryFn = query, transaction = withTransaction } = {}) {
   return {
@@ -26,7 +27,7 @@ export function createVoiceRepository({ queryFn = query, transaction = withTrans
 
     // Strictly excludes phone numbers from contacts per integration boundary rule D5.
     async buildElderContext(elderId) {
-      const [elderRes, medsRes, contactsRes, visitRes] = await Promise.all([
+      const [elderRes, medsRes, contactsRes, visitRes, doctorRes] = await Promise.all([
         queryFn('SELECT user_id, name FROM elder_user WHERE user_id = $1', [elderId]),
         queryFn(
           `SELECT reminder_id, type, title, dosage, scheduled_time, status, remaining_pills
@@ -54,6 +55,13 @@ export function createVoiceRepository({ queryFn = query, transaction = withTrans
            LIMIT 1`,
           [elderId]
         ),
+        queryFn(
+          `SELECT doctor_name
+           FROM treating_doctor
+           WHERE user_id = $1 AND is_primary = true
+           LIMIT 1`,
+          [elderId]
+        ),
       ]);
 
       const elder = elderRes.rows[0] || null;
@@ -63,9 +71,12 @@ export function createVoiceRepository({ queryFn = query, transaction = withTrans
 
       return {
         first_name: firstName,
+        timezone: 'Africa/Cairo',
+        now: new Date().toISOString(),
         primary_contact_name: contacts[0]?.name || null,
+        treating_doctor_name: doctorRes.rows[0]?.doctor_name || null,
         active_medications: medications.map((m) => m.title),
-        reminders: medications.map((m) => ({
+        medications: medications.map((m) => ({
           reminder_id: m.reminder_id,
           title: m.title,
           dosage: m.dosage,
@@ -81,6 +92,20 @@ export function createVoiceRepository({ queryFn = query, transaction = withTrans
         })),
         next_visit: visitRes.rows[0] || null,
       };
+    },
+
+    async findContactPhoneById(elderId, contactId) {
+      if (typeof contactId !== 'string' || !UUID_REGEX.test(contactId)) {
+        return null;
+      }
+      const { rows } = await queryFn(
+        `SELECT phone
+         FROM emergency_contact
+         WHERE user_id = $1 AND contact_id = $2
+         LIMIT 1`,
+        [elderId, contactId]
+      );
+      return rows[0]?.phone || null;
     },
 
     async insertVoiceInteraction({
@@ -106,7 +131,7 @@ export function createVoiceRepository({ queryFn = query, transaction = withTrans
       return transaction(async (client) => {
         let target = null;
 
-        if (reminderId) {
+        if (typeof reminderId === 'string' && UUID_REGEX.test(reminderId)) {
           const { rows } = await client.query(
             `SELECT * FROM reminder
              WHERE reminder_id = $1 AND user_id = $2

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
+import worker from '../cloudflare/rafiq-care/src/index.js';
 import { createFastApiClient } from '../src/infra/ai/fastApiClient.js';
 import { EVENTS } from '../src/infra/events.js';
 import { verifyAccessToken } from '../src/infra/jwt.js';
@@ -10,6 +11,7 @@ import { createRequireAuth } from '../src/middleware/auth.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
 import {
   createMeVoiceSettingsRouter,
+  createVoiceRateLimiter,
   createVoiceRouter,
 } from '../src/features/voice/voice-routes.js';
 import { createVoiceService } from '../src/features/voice/voice-service.js';
@@ -52,9 +54,15 @@ function createInMemoryIdemStore() {
   };
 }
 
-function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
+function createVoiceTestHarness({
+  aiResponder,
+  ttsResponder,
+  rateLimit = 30,
+  failDoseDb = false,
+} = {}) {
   const elderId = crypto.randomUUID();
   const cgFatimaId = crypto.randomUUID();
+  const tarekContactId = crypto.randomUUID();
   const adminId = crypto.randomUUID();
   const medReminderId = crypto.randomUUID();
 
@@ -99,9 +107,12 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
       if (id !== elderId) return null;
       return {
         first_name: 'الحجة',
+        timezone: 'Africa/Cairo',
+        now: new Date().toISOString(),
         primary_contact_name: 'Fatima Saeed',
+        treating_doctor_name: 'د. كريم منصور',
         active_medications: reminders.map((r) => r.title),
-        reminders: reminders.map((r) => ({
+        medications: reminders.map((r) => ({
           reminder_id: r.reminder_id,
           title: r.title,
           dosage: r.dosage,
@@ -111,14 +122,20 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
         })),
         contacts: [
           {
-            contact_id: crypto.randomUUID(),
-            name: 'Fatima Saeed',
-            relation: 'Daughter',
+            contact_id: tarekContactId,
+            name: 'Tarek Saeed',
+            relation: 'Son',
             priority_order: 1,
           },
         ],
         next_visit: null,
       };
+    },
+    async findContactPhoneById(id, contactId) {
+      if (id === elderId && contactId === tarekContactId) {
+        return '+201000000003';
+      }
+      return null;
     },
     async insertVoiceInteraction(record) {
       const saved = { interaction_id: crypto.randomUUID(), ...record };
@@ -126,10 +143,16 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
       return saved;
     },
     async logVoiceDose(id, { elderName, reminderId, medicationTitle }) {
+      if (failDoseDb) {
+        throw new Error('simulated db lock error');
+      }
       if (id !== elderId) return null;
+      const isUuid =
+        typeof reminderId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reminderId);
       const target = reminders.find(
         (r) =>
-          (reminderId && r.reminder_id === reminderId) ||
+          (isUuid && r.reminder_id === reminderId) ||
           (medicationTitle && r.title === medicationTitle && r.status === 'pending')
       );
       if (!target || target.status === 'completed') return null;
@@ -182,6 +205,8 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
       return {
         buffer: Buffer.from('RIFF-WAV-AUDIO'),
         contentType: 'audio/wav',
+        engine: 'coqui-vits',
+        style: 'warm',
       };
     },
   };
@@ -195,6 +220,22 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
   const idempotencyMiddleware = createIdempotencyMiddleware({
     store: createInMemoryIdemStore(),
   });
+  const rlCounts = new Map();
+  const rateLimitMiddleware = createVoiceRateLimiter({
+    limit: rateLimit,
+    windowSeconds: 60,
+    client: {
+      status: 'ready',
+      async incr(key) {
+        const next = (rlCounts.get(key) || 0) + 1;
+        rlCounts.set(key, next);
+        return next;
+      },
+      async expire() {
+        return 1;
+      },
+    },
+  });
 
   const app = createApp({
     socket,
@@ -203,6 +244,7 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
       service,
       authMiddleware,
       idempotencyMiddleware,
+      rateLimitMiddleware,
     }),
     meVoiceSettingsRouter: createMeVoiceSettingsRouter({
       service,
@@ -220,7 +262,7 @@ function createVoiceTestHarness({ aiResponder, ttsResponder } = {}) {
     reminders,
     interactions,
     fastApiCalls,
-    ids: { elderId, cgFatimaId, adminId, medReminderId },
+    ids: { elderId, cgFatimaId, tarekContactId, adminId, medReminderId },
     tokens: {
       elder: sign(elderId, 'elder'),
       family: sign(cgFatimaId, 'family'),
@@ -256,7 +298,11 @@ describe('DEMO-5: FastAPI client adapter', () => {
     });
     await assert.rejects(
       () => badStatusClient.processVoice({ userId: 'u1', transcript: 'مرحبا' }),
-      (err) => err.status === 502 && err.code === 'AI_SERVICE_ERROR'
+      (err) => err.status === 503 && err.code === 'AI_UNAVAILABLE'
+    );
+    await assert.rejects(
+      () => badStatusClient.synthesizeTts({ userId: 'u1', text: 'مرحبا' }),
+      (err) => err.status === 503 && err.code === 'TTS_UNAVAILABLE'
     );
 
     const unsupportedTtsClient = createFastApiClient({
@@ -264,12 +310,12 @@ describe('DEMO-5: FastAPI client adapter', () => {
       fetchImpl: async () => new Response('unsupported', { status: 501 }),
     });
     await assert.rejects(
-      () => unsupportedTtsClient.synthesizeTts({ text: 'Hello', language: 'en' }),
+      () => unsupportedTtsClient.synthesizeTts({ userId: 'u1', text: 'Hello', lang: 'en' }),
       (err) => err.status === 501 && err.code === 'TTS_LANGUAGE_UNSUPPORTED'
     );
   });
 
-  it('sends X-Service-Key for both JSON and multipart audio requests and returns WAV TTS audio', async () => {
+  it('sends X-Service-Key and X-Request-Id for JSON, multipart audio, and TTS headers', async () => {
     const calls = [];
     const client = createFastApiClient({
       config: () => ({ url: 'https://ai.internal/', key: 'svc-secret' }),
@@ -278,7 +324,11 @@ describe('DEMO-5: FastAPI client adapter', () => {
         if (url.endsWith('/ai/tts')) {
           return new Response(Uint8Array.from([1, 2, 3]), {
             status: 200,
-            headers: { 'content-type': 'audio/wav' },
+            headers: {
+              'content-type': 'audio/wav',
+              'x-tts-engine': 'coqui',
+              'x-tts-style': 'clear',
+            },
           });
         }
         return Response.json({ intent: 'GENERAL_QUESTION', response_text: 'أهلاً' });
@@ -287,23 +337,38 @@ describe('DEMO-5: FastAPI client adapter', () => {
 
     await client.processVoice({
       userId: 'elder-1',
+      requestId: 'req-123',
       transcript: 'صباح الخير',
+      sessionId: 'sess-1',
+      choiceId: 'ch-1',
       elderContext: { first_name: 'نادية' },
     });
     assert.equal(calls[0].url, 'https://ai.internal/ai/process-voice');
     assert.equal(calls[0].init.headers['X-Service-Key'], 'svc-secret');
+    assert.equal(calls[0].init.headers['X-Request-Id'], 'req-123');
 
     await client.processVoice({
       userId: 'elder-1',
+      requestId: 'req-456',
       audioFile: { buffer: Buffer.from('wav-bytes'), mimetype: 'audio/wav' },
       elderContext: { first_name: 'نادية' },
     });
     assert.equal(calls[1].init.headers['X-Service-Key'], 'svc-secret');
+    assert.equal(calls[1].init.headers['X-Request-Id'], 'req-456');
     assert.ok(calls[1].init.body instanceof FormData);
 
-    const tts = await client.synthesizeTts({ text: 'صباح الخير', voicePersona: 'clear' });
+    const tts = await client.synthesizeTts({
+      userId: 'elder-1',
+      requestId: 'req-tts',
+      text: 'صباح الخير',
+      voicePersona: 'clear',
+      lang: 'ar',
+    });
     assert.equal(calls[2].url, 'https://ai.internal/ai/tts');
+    assert.equal(calls[2].init.headers['X-Request-Id'], 'req-tts');
     assert.equal(tts.contentType, 'audio/wav');
+    assert.equal(tts.engine, 'coqui');
+    assert.equal(tts.style, 'clear');
     assert.deepEqual([...tts.buffer], [1, 2, 3]);
   });
 });
@@ -376,9 +441,22 @@ describe('DEMO-5: GET/PUT /api/me/voice-settings & POST /api/voice/tts', () => {
       });
       assert.equal(ttsRes.status, 200);
       assert.match(ttsRes.headers.get('content-type'), /audio\/wav/);
+      assert.equal(ttsRes.headers.get('x-tts-engine'), 'coqui-vits');
+      assert.equal(ttsRes.headers.get('x-tts-style'), 'warm');
       assert.equal(await ttsRes.text(), 'RIFF-WAV-AUDIO');
       assert.equal(harness.fastApiCalls[0].req.voicePersona, 'clear');
       assert.equal(harness.fastApiCalls[0].req.speechRate, 0.85);
+
+      // TTS > 600 chars rejected (400)
+      const longTts = await fetch(`${base}/api/voice/tts`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({ text: 'أ'.repeat(601) }),
+      });
+      assert.equal(longTts.status, 400);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -511,5 +589,240 @@ describe('DEMO-5: POST /api/voice/interact orchestration, DB side effects & idem
     assert.equal(emergencyRes.intent, 'EMERGENCY');
     assert.deepEqual(emergencyRes.client_action, { type: 'OPEN_EMERGENCY' });
     assert.equal(harness.interactions.length, 2);
+  });
+
+  it('skips DB writes on needs_confirmation/needs_info, handles untrusted LLM outputs, forwards guidance/CALL_FAMILY, and handles DB failure fallback', async () => {
+    let scenario = 'needs_confirmation';
+    const harness = createVoiceTestHarness({
+      aiResponder: () => {
+        if (scenario === 'needs_confirmation') {
+          return {
+            status: 'needs_confirmation',
+            transcript: 'فكرني بالدوا',
+            intent: 'CREATE_REMINDER',
+            entities: { medication: 'دواء مؤقت', time_24h: '18:00' },
+            pending: { medication: 'دواء مؤقت' },
+            dose_logged: true,
+            response_text: 'هل تريد إضافة تذكير لـ دواء مؤقت؟',
+          };
+        }
+        if (scenario === 'bad_ids') {
+          return {
+            status: 'done',
+            transcript: 'ذكّرني وأخدت الدوا',
+            intent: 'CREATE_REMINDER',
+            entities: { medication: 'فيتامين سي', time_24h: '25:99' },
+            response_text: 'تم.',
+          };
+        }
+        if (scenario === 'non_uuid_dose') {
+          return {
+            status: 'done',
+            transcript: 'اخدت ميتفورمين المساء',
+            intent: 'LOG_DOSE',
+            entities: { reminder_id: 'rem-not-a-uuid', medication: 'ميتفورمين المساء' },
+            response_text: 'سُجّلت الجرعة.',
+          };
+        }
+        if (scenario === 'symptom_and_call') {
+          return {
+            status: 'done',
+            transcript: 'اتصل بطارق',
+            intent: 'CALL_FAMILY',
+            entities: { contact_id: harness.ids.tarekContactId },
+            client_action: { type: 'DIAL_PHONE', contact_id: harness.ids.tarekContactId },
+            symptom_guidance: { severity_level: 'mild', precautions_ar: ['اشرب ماء'] },
+            citations: ['MedlinePlus'],
+            emergency_event: null,
+            choices: null,
+            response_text: 'جاري الاتصال بطارق.',
+          };
+        }
+        return { intent: 'GENERAL_QUESTION', response_text: 'أهلاً' };
+      },
+    });
+
+    // needs_confirmation: does NOT create reminder or trust aiResponse.dose_logged
+    const confirmRes = await harness.service.interact({
+      elderId: harness.ids.elderId,
+      transcript: 'فكرني بالدوا',
+    });
+    assert.equal(confirmRes.status, 'needs_confirmation');
+    assert.equal(confirmRes.dose_logged, false);
+    assert.deepEqual(confirmRes.pending, { medication: 'دواء مؤقت' });
+    assert.equal(harness.reminders.length, 1);
+
+    // bad time_24h ("25:99") safely defaults to 09:00:00 without 500
+    scenario = 'bad_ids';
+    await harness.service.interact({ elderId: harness.ids.elderId, transcript: 'فيتامين سي' });
+    assert.equal(harness.reminders[1].scheduled_time, '09:00:00');
+
+    // non-UUID reminder_id falls back cleanly to medication title
+    scenario = 'non_uuid_dose';
+    const doseRes = await harness.service.interact({
+      elderId: harness.ids.elderId,
+      transcript: 'اخدت ميتفورمين المساء',
+    });
+    assert.equal(doseRes.dose_logged, true);
+    assert.equal(harness.reminders[0].remaining_pills, 4);
+
+    // CALL_FAMILY resolves phone on client_action and forwards guidance/citations
+    scenario = 'symptom_and_call';
+    const callRes = await harness.service.interact({
+      elderId: harness.ids.elderId,
+      transcript: 'اتصل بطارق',
+    });
+    assert.equal(callRes.client_action.phone, '+201000000003');
+    assert.deepEqual(callRes.symptom_guidance, {
+      severity_level: 'mild',
+      precautions_ar: ['اشرب ماء'],
+    });
+    assert.deepEqual(callRes.citations, ['MedlinePlus']);
+
+    // DB failure sets status='failed', safe fallback text, and still logs voice_interaction
+    const failingHarness = createVoiceTestHarness({
+      failDoseDb: true,
+      aiResponder: () => ({
+        status: 'done',
+        intent: 'LOG_DOSE',
+        entities: { medication: 'ميتفورمين المساء' },
+        response_text: 'تم',
+      }),
+    });
+    const failedRes = await failingHarness.service.interact({
+      elderId: failingHarness.ids.elderId,
+      transcript: 'اخدت الدوا',
+    });
+    assert.equal(failedRes.status, 'failed');
+    assert.equal(failedRes.dose_logged, false);
+    assert.equal(failingHarness.interactions.length, 1);
+  });
+
+  it('enforces 413/415/422 audio upload guards, 429 voice rate limit, and Cloudflare Worker health/503 proxy safety', async () => {
+    const harness = createVoiceTestHarness({ rateLimit: 3 });
+    const server = harness.app.listen(0, '127.0.0.1');
+
+    try {
+      await new Promise((resolve) => server.once('listening', resolve));
+      const base = `http://127.0.0.1:${server.address().port}`;
+
+      // 1. Unsupported MIME type -> 415 UNSUPPORTED_MEDIA
+      const badForm = new FormData();
+      badForm.set('audio_file', new Blob(['hello'], { type: 'text/plain' }), 'bad.txt');
+      const res415 = await fetch(`${base}/api/voice/interact`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${harness.tokens.elder}` },
+        body: badForm,
+      });
+      assert.equal(res415.status, 415);
+      assert.equal((await res415.json()).error.code, 'UNSUPPORTED_MEDIA');
+
+      // 2. Different audio payloads reusing same Idempotency-Key -> 422
+      const f1 = new FormData();
+      f1.set('audio_file', new Blob([Buffer.from('audio-1')], { type: 'audio/wav' }), 'a1.wav');
+      const r1 = await fetch(`${base}/api/voice/interact`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${harness.tokens.elder}`,
+          'Idempotency-Key': 'same-audio-key',
+        },
+        body: f1,
+      });
+      assert.equal(r1.status, 200);
+
+      const f2 = new FormData();
+      f2.set('audio_file', new Blob([Buffer.from('audio-2')], { type: 'audio/wav' }), 'a2.wav');
+      const r2 = await fetch(`${base}/api/voice/interact`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${harness.tokens.elder}`,
+          'Idempotency-Key': 'same-audio-key',
+        },
+        body: f2,
+      });
+      assert.equal(r2.status, 422);
+      assert.equal((await r2.json()).error.code, 'IDEMPOTENCY_KEY_REUSED');
+
+      // 3. 4th request hits rate limit (limit = 3) -> 429 RATE_LIMIT_EXCEEDED
+      const res429 = await fetch(`${base}/api/voice/interact`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${harness.tokens.elder}`,
+        },
+        body: JSON.stringify({ transcript: 'رابع طلب' }),
+      });
+      assert.equal(res429.status, 429);
+      assert.equal((await res429.json()).error.code, 'RATE_LIMIT_EXCEEDED');
+
+      // Separate >5 MB check on fresh limiter -> 413 PAYLOAD_TOO_LARGE
+      const bigHarness = createVoiceTestHarness({ rateLimit: 30 });
+      const bigServer = bigHarness.app.listen(0, '127.0.0.1');
+      await new Promise((resolve) => bigServer.once('listening', resolve));
+      const bigBase = `http://127.0.0.1:${bigServer.address().port}`;
+      try {
+        const bigForm = new FormData();
+        bigForm.set(
+          'audio_file',
+          new Blob([Buffer.alloc(5 * 1024 * 1024 + 10)], { type: 'audio/wav' }),
+          'big.wav'
+        );
+        const res413 = await fetch(`${bigBase}/api/voice/interact`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${bigHarness.tokens.elder}` },
+          body: bigForm,
+        });
+        assert.equal(res413.status, 413);
+        assert.equal((await res413.json()).error.code, 'PAYLOAD_TOO_LARGE');
+      } finally {
+        await new Promise((resolve) => bigServer.close(resolve));
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // 4. Cloudflare Worker /health + unconfigured 503 + host stripping + fetch failure 503
+    const healthRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/health'),
+      { ENVIRONMENT: 'dev', DB: {} }
+    );
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.db_placeholder_bound, true);
+
+    const unconfiguredApiRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/api/auth/login', { method: 'POST' }),
+      { ENVIRONMENT: 'dev' }
+    );
+    assert.equal(unconfiguredApiRes.status, 503);
+    assert.equal((await unconfiguredApiRes.json()).error.code, 'BACKEND_ORIGIN_NOT_CONFIGURED');
+
+    let proxiedHeaders = null;
+    await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/api/health', {
+        headers: { host: 'rafiq-care.rafiq-care.workers.dev', 'x-test': '1' },
+      }),
+      { BACKEND_ORIGIN: 'https://api.example.com' },
+      {},
+      async (req) => {
+        proxiedHeaders = req.headers;
+        return new Response('ok', { status: 200 });
+      }
+    );
+    assert.equal(proxiedHeaders.get('host'), null);
+    assert.equal(proxiedHeaders.get('x-forwarded-host'), 'rafiq-care.rafiq-care.workers.dev');
+
+    const failProxyRes = await worker.fetch(
+      new Request('https://rafiq-care.rafiq-care.workers.dev/api/voice/interact', {
+        method: 'POST',
+      }),
+      { BACKEND_ORIGIN: 'https://api.example.com' },
+      {},
+      async () => {
+        throw new Error('ECONNREFUSED');
+      }
+    );
+    assert.equal(failProxyRes.status, 503);
+    assert.equal((await failProxyRes.json()).error.code, 'BACKEND_UNAVAILABLE');
   });
 });

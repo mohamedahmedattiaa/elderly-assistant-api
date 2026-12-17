@@ -13,7 +13,7 @@ function normalizeIntent(rawIntent) {
 }
 
 function normalizeTimeToSql(time24h) {
-  if (typeof time24h === 'string' && /^\d{2}:\d{2}(:\d{2})?$/.test(time24h.trim())) {
+  if (typeof time24h === 'string' && /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(time24h.trim())) {
     const val = time24h.trim();
     return val.length === 5 ? `${val}:00` : val;
   }
@@ -66,11 +66,14 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
 
     async interact({
       elderId,
+      requestId,
       transcript = null,
       audioFile = null,
       voicePersona = null,
       speechRate = null,
       language = 'ar',
+      sessionId = null,
+      choiceId = null,
     }) {
       if (!transcript && !audioFile) {
         throw new AppError(
@@ -92,11 +95,14 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
 
       const aiResponse = await fastApiClient.processVoice({
         userId: elderId,
+        requestId,
         transcript,
         audioFile,
         voicePersona: effectivePersona,
         speechRate: effectiveRate,
         language,
+        sessionId,
+        choiceId,
         elderContext,
       });
 
@@ -107,46 +113,73 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
         (typeof aiResponse.transcript === 'string' && aiResponse.transcript.trim()) ||
         transcript ||
         '[audio]';
-      const responseText =
+
+      let responseText =
         (typeof aiResponse.response_text === 'string' && aiResponse.response_text.trim()) ||
         'تم استلام رسالتك.';
+      let status = aiResponse.status || 'done';
+      let doseLogged = false;
 
-      let doseLogged = Boolean(aiResponse.dose_logged);
+      let clientAction =
+        aiResponse.client_action && typeof aiResponse.client_action === 'object'
+          ? { ...aiResponse.client_action }
+          : (aiResponse.client_action ?? null);
 
-      if (intent === 'LOG_DOSE') {
-        const updatedReminder = await repo.logVoiceDose(elderId, {
-          elderName: profile.name,
-          reminderId: entities.reminder_id || null,
-          medicationTitle: entities.medication || entities.title || null,
-        });
+      const shouldExecuteSideEffect = aiResponse.status == null || aiResponse.status === 'done';
 
-        if (updatedReminder) {
-          doseLogged = true;
-          await emitToElderAndMedCaregivers(elderId, EVENTS.REMINDER_SYNCED, updatedReminder);
-
-          if (
-            updatedReminder.type === 'med' &&
-            updatedReminder.remaining_pills != null &&
-            Number(updatedReminder.remaining_pills) <= 5
-          ) {
-            await emitToElderAndMedCaregivers(elderId, EVENTS.LOW_STOCK_ALERT, {
-              reminder_id: updatedReminder.reminder_id,
-              elder_id: elderId,
-              title: updatedReminder.title,
-              remaining_pills: Number(updatedReminder.remaining_pills),
+      if (shouldExecuteSideEffect) {
+        try {
+          if (intent === 'LOG_DOSE') {
+            const updatedReminder = await repo.logVoiceDose(elderId, {
+              elderName: profile.name,
+              reminderId: entities.reminder_id || null,
+              medicationTitle: entities.medication || entities.title || null,
             });
+
+            if (updatedReminder) {
+              doseLogged = true;
+              await emitToElderAndMedCaregivers(elderId, EVENTS.REMINDER_SYNCED, updatedReminder);
+
+              if (
+                updatedReminder.type === 'med' &&
+                updatedReminder.remaining_pills != null &&
+                Number(updatedReminder.remaining_pills) <= 5
+              ) {
+                await emitToElderAndMedCaregivers(elderId, EVENTS.LOW_STOCK_ALERT, {
+                  reminder_id: updatedReminder.reminder_id,
+                  elder_id: elderId,
+                  title: updatedReminder.title,
+                  remaining_pills: Number(updatedReminder.remaining_pills),
+                });
+              }
+            }
+          } else if (intent === 'CREATE_REMINDER') {
+            const title = entities.medication || entities.title;
+            if (typeof title === 'string' && title.trim()) {
+              const created = await repo.createVoiceReminder(elderId, {
+                title: title.trim(),
+                scheduledTime: normalizeTimeToSql(entities.time_24h),
+                dosage: entities.dosage || null,
+              });
+              if (created) {
+                await emitToElderAndMedCaregivers(elderId, EVENTS.REMINDER_SYNCED, created);
+              }
+            }
           }
+        } catch (err) {
+          console.error('[voice] deterministic action execution failed:', err);
+          status = 'failed';
+          doseLogged = false;
+          responseText = 'حدث خطأ أثناء تنفيذ الطلب، يرجى المحاولة مرة أخرى';
         }
-      } else if (intent === 'CREATE_REMINDER') {
-        const title = entities.medication || entities.title;
-        if (typeof title === 'string' && title.trim()) {
-          const created = await repo.createVoiceReminder(elderId, {
-            title: title.trim(),
-            scheduledTime: normalizeTimeToSql(entities.time_24h),
-            dosage: entities.dosage || null,
-          });
-          if (created) {
-            await emitToElderAndMedCaregivers(elderId, EVENTS.REMINDER_SYNCED, created);
+      }
+
+      if (intent === 'CALL_FAMILY' && clientAction) {
+        const contactId = entities.contact_id || clientAction.contact_id;
+        if (contactId) {
+          const phone = await repo.findContactPhoneById(elderId, contactId);
+          if (phone) {
+            clientAction.phone = phone;
           }
         }
       }
@@ -161,23 +194,31 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
       });
 
       return {
+        status,
         transcript: resolvedTranscript,
         intent,
         entities,
-        client_action: aiResponse.client_action ?? null,
+        client_action: clientAction,
         response_text: responseText,
         dose_logged: doseLogged,
         next_dose_time: aiResponse.next_dose_time ?? null,
+        urgency: aiResponse.urgency ?? null,
+        pending: aiResponse.pending ?? null,
+        choices: aiResponse.choices ?? null,
+        citations: aiResponse.citations ?? null,
+        emergency_event: aiResponse.emergency_event ?? null,
+        symptom_guidance: aiResponse.symptom_guidance ?? null,
         audio_url: null,
       };
     },
 
     async synthesizeTts({
       elderId,
+      requestId,
       text,
       voicePersona = null,
       speechRate = null,
-      language = 'ar',
+      lang = 'ar',
     }) {
       const profile = await repo.findElderVoiceProfile(elderId);
       if (!profile) {
@@ -188,10 +229,12 @@ export function createVoiceService({ repo, fastApiClient, socket }) {
       const effectiveRate = Number(speechRate || profile.speech_speed || '1.0');
 
       return fastApiClient.synthesizeTts({
+        userId: elderId,
+        requestId,
         text,
         voicePersona: effectivePersona,
         speechRate: effectiveRate,
-        language,
+        lang,
       });
     },
   };

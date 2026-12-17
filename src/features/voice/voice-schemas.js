@@ -30,14 +30,17 @@ export const voiceInteractSchema = z.object({
   speech_rate: speechRateUnion.optional(),
   speech_speed: speechRateUnion.optional(),
   language: z.string().trim().min(2).max(16).default('ar'),
+  session_id: z.string().trim().min(1).max(120).optional(),
+  choice_id: z.string().trim().min(1).max(120).optional(),
 });
 
 export const voiceTtsSchema = z.object({
-  text: z.string().trim().min(1).max(2000),
+  text: z.string().trim().min(1).max(600),
   voice_persona: z.enum(['warm', 'clear', 'family']).optional(),
   speech_rate: speechRateUnion.optional(),
   speech_speed: speechRateUnion.optional(),
-  language: z.string().trim().min(2).max(16).default('ar'),
+  lang: z.string().trim().min(2).max(16).optional(),
+  language: z.string().trim().min(2).max(16).optional(),
 });
 
 export const updateVoiceSettingsSchema = z
