@@ -3,7 +3,9 @@
 // added without review, or re-ordered.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { collectRoutes } from './helpers/route-stacks.js';
 
 // method path -> expected number of routes. Update only in the stage that
@@ -51,8 +53,20 @@ test('route inventory: /api/elders mounts DEMO-4 contacts before DEMO-3 routes',
   assert.ok(medical > contacts, 'DEMO-3 /api/elders router mounts after DEMO-4 contacts');
 });
 
-test('route inventory: legacy src/routes/reminders.js is still present and unimported', () => {
-  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(!/routes\/reminders\.js/.test(app));
-  readFileSync(new URL('../src/routes/reminders.js', import.meta.url));
+test('route inventory: the legacy src/routes/ directory is gone and nothing imports it', () => {
+  assert.equal(existsSync(new URL('../src/routes', import.meta.url)), false);
+
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.js')) {
+        const source = readFileSync(path, 'utf8');
+        if (/from\s+['"][^'"]*\/routes\/[^'"]*['"]/.test(source)) offenders.push(path);
+      }
+    }
+  };
+  walk(fileURLToPath(new URL('../src', import.meta.url)));
+  assert.deepEqual(offenders, []);
 });
