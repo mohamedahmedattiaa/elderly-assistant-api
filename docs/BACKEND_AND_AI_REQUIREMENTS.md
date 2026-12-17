@@ -211,6 +211,8 @@ Powers `SeniorMedicalCardScreen` (`223:4587`) and `EditSeniorMedicalCardScreen` 
 }
 ```
 
+**Caregiver write access (implemented):** caregiver write routes of the DEMO-3 features require a Family Mobile client. Login and OTP verification accept `client_type` (`mobile` or `web`); a missing value defaults to `mobile`, tokens issued before the claim existed are treated as `mobile`, and refresh preserves it. A `web` family token receives `403 WEB_PORTAL_READ_ONLY`. `client_type` is self-declared at login and is not proof of the physical device type. The DEMO-2 and DEMO-4 caregiver writes (`POST /api/family/link-request`, `PUT /api/family/permissions`, `PATCH /api/emergency/:eventId`, and the emergency-contact `POST`, `PUT` order and `DELETE`) are not gated by this claim. `PUT /api/elders/:elderId/medical-card` is implemented: string allergy entries are stored with severity `mod`, `{ name, severity }` entries accept `high`, `mod` or `low`, and the write runs in one transaction.
+
 #### `GET /api/family/permissions` & `PUT /api/family/permissions`
 Powers `FamilyPortalCircleScreen` (`223:3924`) & `FamilyAccountSettingsScreen` (`223:4636`).
 ```json
@@ -423,7 +425,7 @@ Already wired in `RafiqApiClient.updateEmergencyStatus()`.
 ### 3.6 Saved Home Address & Foreground-Only Way Home Directions (`ElderUser` & `LocationLog`)
 
 #### `GET /api/elders/:elderId/home-address` & `PUT /api/elders/:elderId/home-address`
-Powers `SafeLocationScreen` (Caregiver Mobile R/W saved home coordinates — **zero background geofencing**):
+Powers `SafeLocationScreen` (elder and approved Caregiver Mobile R/W saved home coordinates — **zero background geofencing**):
 ```json
 {
   "elder_id": "elder_nadia",
@@ -432,6 +434,8 @@ Powers `SafeLocationScreen` (Caregiver Mobile R/W saved home coordinates — **z
   "home_longitude": 31.3219
 }
 ```
+
+> **Implementation note (DEMO-3).** `GET` returns `{ "home": { ... } }` and requires `share_location` consent for caregivers. `PUT` accepts partial updates: an elder can update only their own address, and an approved Family Mobile caregiver can update a linked elder's address only when `share_location` consent exists. Family Web is read-only and receives `403 WEB_PORTAL_READ_ONLY`; unlinked or unapproved caregivers, and caregivers without `share_location`, receive `403`. `null` clears a field; latitude and longitude must be sent together (`INVALID_HOME_COORDINATES`); an empty update returns `NO_FIELDS_TO_UPDATE`.
 
 #### `POST /api/locations/log`
 - **Privacy Constraint:** Strictly foreground-only (`context`: `"hospital_search"` | `"way_home"` | `"sos"`). Continuous background GPS tracking and safe-zone geofencing are out of scope.
@@ -477,6 +481,8 @@ Already wired in `RafiqApiClient.submitDailyCheckIn()`.
   "created_at": "2026-10-23T10:15:00.000Z"
 }
 ```
+
+> **Caregiver check-ins and read-all:** `POST /api/checkins` still returns `403 CAREGIVER_CHECKIN_NOT_PERMITTED` for caregiver (`family`) tokens; an elder submits their own check-in. `PATCH /api/notifications/read-all` works for both roles: an approved caregiver with `read_only` consent on a mobile client marks only the notifications addressed to them, and an elder marks only elder-wide notifications (`caregiver_id IS NULL`). A `web` caregiver token receives `403 WEB_PORTAL_READ_ONLY`. `GET /api/notifications` returns elder-wide rows plus, for a caregiver, the rows addressed to that caregiver.
 
 #### `GET /api/elders/:elderId/weekly-report` & `GET /api/elders/:elderId/weekly-report/pdf`
 Powers `WeeklyReportScreen` (`223:4041`) and the `88%` adherence bar chart on `FamilyRemindersScreen` (`223:3687`).
@@ -526,6 +532,8 @@ Powers `FamilyAlertsScreen` (`223:4237` 4-tab filter: `all | meds | sos | daily`
 | `reminder_removed` | Caregiver deletes a reminder | `{ "reminder_id": "rem_1", "elder_id": "elder_nadia" }` |
 | `emergency_escalated` / `emergency_cancelled` / `emergency_resolved` / `all_contacts_exhausted` | SOS moves to next priority (`1 -> 2 -> 3`), cancels, resolves, or exhausts family contacts | `{ "event_id": "emg_123", "to_priority": 2, "contact_id": "contact_tarek" }` (or `{ "event_id": "emg_123" }`) |
 | `link_request_created` / `link_request_updated` | Family pairing request created or approved/declined by elder | `{ "request_id": "req_tarek_hassan", "status": "approved" }` |
+
+> **Implementation note (DEMO-3):** `elder_status_update` is emitted for three triggers with these values, chosen as an implementation decision (the table above defines the triggers and one example only): check-in `status: "checked_in"` with the recorded `mood`; an elder newly completing a medication dose (`type = med`; routine reminders, skipped or repeated doses and caregiver-logged doses emit nothing) `status: "took_medicine"`, `mood: null`; an elder's own home-address update `status: "address_updated"`, `mood: null` (an approved caregiver's address update is saved but emits nothing). Mobile must handle these values.
 
 ---
 
@@ -642,6 +650,7 @@ The AI service **never** needs direct access to the phone's OS or UI. Instead, F
 - **Scope & Safety (`OS-1` & `NFR-7`):** Strictly extracts **printed text** from Egyptian Arabic/English medicine packaging (`gemini-2.5-flash`, `temperature = 0.0`). **Never** guesses dosing frequency, meal timing, or handwritten prescriptions. Mandatory human-in-the-loop review banner before caregiver taps Save.
 - **Privacy (Egypt PDPL Law No. 151 of 2020):** Node.js uses `multer.memoryStorage()` (RAM only, max `4 MB`), forwards image bytes to FastAPI, and discards them immediately — **zero** disk/database image persistence and **zero** DB schema changes.
 - **Request (`multipart/form-data`):** Field `image` (compressed JPEG/PNG/WEBP `<= 1024px`, `<= 4 MB`), protected by Caregiver JWT on Node.js (`POST /api/reminders/scan-box`).
+- **Service configuration:** `AI_SERVICE_URL` is the AI service URL and `SERVICE_KEY` is the existing service-to-service authentication key. Both are required to forward a scan; Node sends the key in the `X-Service-Key` header. There is no separate `AI_SERVICE_KEY`; if either is missing the endpoint returns `503 AI_SERVICE_NOT_CONFIGURED` and no upstream request is made. Neither value is ever logged or returned.
 - **Response (`200 OK`):**
 ```json
 {

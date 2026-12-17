@@ -14,16 +14,22 @@ const registerSchema = z
     path: ['name'],
   });
 
+// Self-declared by the client at login. It selects the token's client_type
+// claim and does not prove the physical device type. Missing means mobile.
+const clientTypeSchema = z.enum(['mobile', 'web']).optional();
+
 const verifyOtpSchema = z.object({
   phone: z.string().min(1),
   code: z.string().regex(/^\d{6}$/),
   purpose: z.enum(['register', 'password_reset']).default('register'),
+  client_type: clientTypeSchema,
 });
 
 const loginSchema = z.object({
   phone: z.string().min(1),
   password: z.string().min(1),
   role: z.enum(['elder', 'family']).optional(),
+  client_type: clientTypeSchema,
 });
 
 const refreshSchema = z.object({

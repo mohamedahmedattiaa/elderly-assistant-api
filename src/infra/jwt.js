@@ -1,6 +1,17 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 
+export const CLIENT_TYPES = Object.freeze(['mobile', 'web']);
+export const DEFAULT_CLIENT_TYPE = 'mobile';
+
+// A token without the claim is a legacy token and is treated as mobile. Any
+// other value that is not a known client type is invalid.
+function resolveClientType(value) {
+  if (value === undefined || value === null) return DEFAULT_CLIENT_TYPE;
+  if (CLIENT_TYPES.includes(value)) return value;
+  throw new Error('Invalid client_type claim');
+}
+
 function requireSecret(explicit, envKey) {
   const secret = explicit || process.env[envKey];
   if (!secret) {
@@ -19,6 +30,8 @@ export function verifyAccessToken(token, accessSecret) {
     user_id: payload.sub,
     role: payload.role,
     phone: payload.phone || null,
+    // Self-declared at login; it does not prove the physical device type.
+    client_type: resolveClientType(payload.client_type),
   };
 }
 
@@ -31,24 +44,20 @@ export function createJwtTokenProvider({
   return {
     issueAccess(user) {
       const secret = requireSecret(accessSecret, 'JWT_SECRET');
-      return jwt.sign(
-        { sub: user.user_id, role: user.role, phone: user.phone, type: 'access' },
-        secret,
-        { expiresIn: accessExpiresIn }
-      );
+      const claims = { sub: user.user_id, role: user.role, phone: user.phone, type: 'access' };
+      if (user.client_type !== undefined) claims.client_type = resolveClientType(user.client_type);
+      return jwt.sign(claims, secret, { expiresIn: accessExpiresIn });
     },
     issueRefresh(user) {
       const secret = requireSecret(refreshSecret, 'JWT_REFRESH_SECRET');
-      return jwt.sign(
-        {
-          sub: user.user_id,
-          role: user.role,
-          type: 'refresh',
-          jti: crypto.randomUUID(),
-        },
-        secret,
-        { expiresIn: refreshExpiresIn }
-      );
+      const claims = {
+        sub: user.user_id,
+        role: user.role,
+        type: 'refresh',
+        jti: crypto.randomUUID(),
+      };
+      if (user.client_type !== undefined) claims.client_type = resolveClientType(user.client_type);
+      return jwt.sign(claims, secret, { expiresIn: refreshExpiresIn });
     },
     verifyRefresh(token) {
       const secret = requireSecret(refreshSecret, 'JWT_REFRESH_SECRET');
@@ -56,7 +65,7 @@ export function createJwtTokenProvider({
       if (!payload || payload.type !== 'refresh' || !payload.sub || !payload.role) {
         throw new Error('Invalid refresh token payload');
       }
-      return payload;
+      return { ...payload, client_type: resolveClientType(payload.client_type) };
     },
   };
 }

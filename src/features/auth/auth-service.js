@@ -48,10 +48,11 @@ export function createAuthService({
   refreshStore,
   withTransaction,
 }) {
-  async function issueSession(user) {
+  async function issueSession(user, clientType = 'mobile') {
     const publicUser = toPublicUser(user);
-    const access_token = tokens.issueAccess(publicUser);
-    const refresh_token = tokens.issueRefresh(publicUser);
+    const claims = { ...publicUser, client_type: clientType };
+    const access_token = tokens.issueAccess(claims);
+    const refresh_token = tokens.issueRefresh(claims);
     const tokenHash = sha256(refresh_token);
 
     await refreshStore.save(tokenHash, {
@@ -134,7 +135,7 @@ export function createAuthService({
       };
     },
 
-    async verifyOtp({ phone, code, purpose = 'register' }) {
+    async verifyOtp({ phone, code, purpose = 'register', client_type: clientType = 'mobile' }) {
       const valid = await otpStore.verify(phone, code, purpose);
       if (!valid) {
         throw new AppError(
@@ -160,10 +161,10 @@ export function createAuthService({
       }
 
       await repo.markVerified(user.user_id, user.role);
-      return issueSession(user);
+      return issueSession(user, clientType);
     },
 
-    async login({ phone, password, role }) {
+    async login({ phone, password, role, client_type: clientType = 'mobile' }) {
       const user = await repo.findByPhone(phone, role || null);
       const hashToCompare = user ? user.password_hash : DUMMY_PASSWORD_HASH;
       const passwordMatches = await hasher.compare(password, hashToCompare);
@@ -190,7 +191,7 @@ export function createAuthService({
         await repo.touchCaregiverLastLogin(user.user_id);
       }
 
-      return issueSession(user);
+      return issueSession(user, clientType);
     },
 
     async refresh({ refresh_token }) {
@@ -217,6 +218,9 @@ export function createAuthService({
         );
       }
 
+      // A rotated session keeps the client type it was issued for.
+      const clientType = payload.client_type || 'mobile';
+
       const user = await repo.findById(payload.sub, payload.role);
       if (!user) {
         throw new AppError(
@@ -227,7 +231,7 @@ export function createAuthService({
         );
       }
 
-      return issueSession(user);
+      return issueSession(user, clientType);
     },
 
     async logout({ refresh_token, userId }) {
