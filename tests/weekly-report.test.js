@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { getWeeklyReportData } from '../src/features/reports/weekly-report.js';
+import { getWeeklyReportData } from '../src/features/reports/reports-service.js';
 
 const ELDER = '10000000-0000-4000-8000-000000000001';
 

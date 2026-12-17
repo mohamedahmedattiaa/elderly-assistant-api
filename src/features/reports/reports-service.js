@@ -1,6 +1,8 @@
 import { query as defaultQuery } from '../../infra/db.js';
 import { AppError } from '../../middleware/error-handler.js';
 
+import { createReportsRepository } from './reports-repository.js';
+
 const DAY_AR = ['ح', 'ن', 'ث', 'ر', 'خ', 'ج', 'س'];
 const DAY_EN = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const CAIRO_TZ = 'Africa/Cairo';
@@ -31,10 +33,8 @@ export async function getWeeklyReportData(
   elderId,
   { query = defaultQuery, now = new Date() } = {}
 ) {
-  const elder = await query(
-    'SELECT user_id, name, water_goal_cups FROM elder_user WHERE user_id = $1',
-    [elderId]
-  );
+  const repo = createReportsRepository({ query });
+  const elder = await repo.findElderForReport(elderId);
 
   if (!elder.rows.length) {
     throw new AppError(404, 'ELDER_NOT_FOUND', 'المسن غير موجود', 'Elder not found');
@@ -43,21 +43,7 @@ export async function getWeeklyReportData(
   const today = cairoDateString(now);
   const windowStart = shiftDay(today, -13);
 
-  const checkins = await query(
-    `SELECT to_char(day, 'YYYY-MM-DD') AS day, took, mood, water, moved
-     FROM (
-       SELECT (created_at AT TIME ZONE 'Africa/Cairo')::date AS day,
-              BOOL_OR(took_medicines) AS took,
-              (ARRAY_AGG(mood ORDER BY created_at DESC))[1] AS mood,
-              MAX(water_cups) AS water,
-              BOOL_OR(moved_today) AS moved
-       FROM daily_checkin
-       WHERE user_id = $1
-         AND (created_at AT TIME ZONE 'Africa/Cairo')::date >= $2::date
-       GROUP BY 1
-     ) per_day`,
-    [elderId, windowStart]
-  );
+  const checkins = await repo.findDailyCheckins(elderId, windowStart);
 
   const byDay = new Map(checkins.rows.map((row) => [row.day, row]));
 

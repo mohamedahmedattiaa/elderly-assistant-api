@@ -123,3 +123,17 @@ test('reports keep authorization: other elder 403, admin 403, bad id 400', async
   );
   assert.equal(loads, 0);
 });
+
+test('weekly report PDF for an Arabic elder name embeds the Arabic font', async () => {
+  await withApp(
+    async () => ({ ...REPORT, elder_name: 'نادية سعيد' }),
+    async (get) => {
+      const response = await get(`/api/elders/${ELDER}/weekly-report/pdf`);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'application/pdf');
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0, 5).toString('latin1'), '%PDF-');
+      assert.match(bytes.toString('latin1'), /NotoNaskhArabic-Regular/);
+    }
+  );
+});
