@@ -11,7 +11,6 @@ export const CATEGORY_TYPES = Object.freeze({
 const ERROR_MESSAGES_AR = {
   INVALID_ELDER_ID: 'معرّف المسن غير صالح',
   FORBIDDEN: 'ليس لديك صلاحية للوصول إلى هذه البيانات',
-  CAREGIVER_NOTIFICATION_WRITE_NOT_PERMITTED: 'يمكن للمسن فقط تعليم الإشعارات كمقروءة',
   INVALID_CATEGORY: 'فئة الإشعارات غير صالحة',
 };
 
