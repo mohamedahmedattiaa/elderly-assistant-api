@@ -25,10 +25,11 @@ export const envSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().min(1).default('30d'),
   SMS_PROVIDER: z.enum(['dev', 'twilio']).default('dev'),
   SOS_ESCALATION_DELAY_MS: z.coerce.number().int().min(100).max(120000).default(12000),
-  // Optional: medication box scanning (POST /api/reminders/scan-box). When either
-  // is missing the endpoint answers 503 AI_SERVICE_NOT_CONFIGURED.
+  // Optional: medication box scanning (POST /api/reminders/scan-box). Without
+  // AI_SERVICE_URL or SERVICE_KEY the endpoint answers 503 AI_SERVICE_NOT_CONFIGURED.
   AI_SERVICE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
-  AI_SERVICE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  // The shared Node <-> FastAPI key, sent as the X-Service-Key header.
+  SERVICE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   SOS_INLINE_WORKER: z
     .enum(['true', 'false'])
     .default('false')

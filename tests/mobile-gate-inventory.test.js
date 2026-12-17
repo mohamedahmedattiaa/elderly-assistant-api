@@ -54,11 +54,10 @@ const NON_GET_ROUTES = [
   // Named exceptions (not yet gated at route level).
   { key: 'POST /api/locations/log', gate: 'chain' },
   { key: 'PATCH /api/notifications/read-all', gate: 'chain' },
-  // Not caregiver-writable: elders only, or caregivers refused inline.
+  // Elder-own update or Family Mobile with an approved share_location link.
   {
     key: 'PUT /api/elders/:elderId/home-address',
-    gate: 'none',
-    reason: 'elder-only route (requireRole elder)',
+    gate: 'chain',
   },
   {
     key: 'POST /api/checkins',
@@ -185,16 +184,22 @@ test('client-type phase: an unknown client_type claim is an invalid token (401)'
 test('baseline: elder and admin callers are refused before the gate on caregiver-only routes', async () => {
   await withApp(async (call) => {
     for (const { method, path, body, key } of GATED_CHAIN_REQUESTS) {
-      // Elders may log their own doses and locations and mark their own notifications read,
-      // so these are not role-refused.
-      if (
-        ['log-dose', '/locations/log', '/notifications/read-all'].some((part) => key.includes(part))
-      ) {
-        continue;
+      // Elders may log their own doses and locations, mark their own notifications read,
+      // and update their own home address, so these are not role-refused.
+      const elderMayReachRoute = [
+        'log-dose',
+        '/locations/log',
+        '/notifications/read-all',
+        '/elders/:elderId/home-address',
+      ].some((part) => key.includes(part));
+      if (!elderMayReachRoute) {
+        const elder = await call(method, path, {
+          fixture: { userId: ELDER, role: 'elder' },
+          body,
+        });
+        assert.equal(elder.status, 403, `elder ${key}`);
+        assert.equal(elder.payload.error.code, 'FORBIDDEN', `elder ${key}`);
       }
-      const elder = await call(method, path, { fixture: { userId: ELDER, role: 'elder' }, body });
-      assert.equal(elder.status, 403, `elder ${key}`);
-      assert.equal(elder.payload.error.code, 'FORBIDDEN', `elder ${key}`);
       const admin = await call(method, path, { fixture: { userId: ADMIN, role: 'admin' }, body });
       assert.equal(admin.status, 403, `admin ${key}`);
       assert.equal(admin.payload.error.code, 'FORBIDDEN', `admin ${key}`);
@@ -220,11 +225,11 @@ test('baseline: inline-refused routes keep their current codes', async () => {
     assert.equal(readAll.payload.error.code, 'WEB_PORTAL_READ_ONLY');
 
     const homeAddress = await call('PUT', `/api/elders/${ELDER}/home-address`, {
-      fixture: family,
+      fixture: FAMILY_FIXTURES['family-web'],
       body: {},
     });
     assert.equal(homeAddress.status, 403);
-    assert.equal(homeAddress.payload.error.code, 'FORBIDDEN');
+    assert.equal(homeAddress.payload.error.code, 'WEB_PORTAL_READ_ONLY');
   });
 });
 

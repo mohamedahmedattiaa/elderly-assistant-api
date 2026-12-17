@@ -42,7 +42,9 @@ export function createLocationsService({
       return { home };
     },
 
-    async updateHomeAddress(elderId, body) {
+    // Only the elder's own update is announced; a caregiver's update is saved
+    // without an elder_status_update event.
+    async updateHomeAddress(elderId, body, { actorRole } = {}) {
       const update = parseHomeAddressInput(body);
       const home = await repo.updateHomeAddress(elderId, update);
 
@@ -50,7 +52,9 @@ export function createLocationsService({
         throw locationError(404, 'ELDER_NOT_FOUND', 'Elder not found');
       }
 
-      await publishAddressUpdated(elderId);
+      if (actorRole === 'elder') {
+        await publishAddressUpdated(elderId);
+      }
 
       return { message: 'Home address updated successfully', home };
     },

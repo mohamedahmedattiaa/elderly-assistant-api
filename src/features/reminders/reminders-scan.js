@@ -44,7 +44,7 @@ function timeoutError() {
 export function createScanService({
   config = () => ({
     url: process.env.AI_SERVICE_URL,
-    key: process.env.AI_SERVICE_KEY,
+    key: process.env.SERVICE_KEY,
   }),
   fetchImpl = (...args) => fetch(...args),
   timeoutMs = SCAN_TIMEOUT_MS,
@@ -52,6 +52,7 @@ export function createScanService({
   return {
     async scanMedicationBox(file) {
       const { url, key } = config();
+      // Both settings are required; never make an unauthenticated service request.
       if (!url || !key) {
         throw notConfigured();
       }

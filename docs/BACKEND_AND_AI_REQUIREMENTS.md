@@ -425,7 +425,7 @@ Already wired in `RafiqApiClient.updateEmergencyStatus()`.
 ### 3.6 Saved Home Address & Foreground-Only Way Home Directions (`ElderUser` & `LocationLog`)
 
 #### `GET /api/elders/:elderId/home-address` & `PUT /api/elders/:elderId/home-address`
-Powers `SafeLocationScreen` (Caregiver Mobile R/W saved home coordinates — **zero background geofencing**):
+Powers `SafeLocationScreen` (elder and approved Caregiver Mobile R/W saved home coordinates — **zero background geofencing**):
 ```json
 {
   "elder_id": "elder_nadia",
@@ -435,7 +435,7 @@ Powers `SafeLocationScreen` (Caregiver Mobile R/W saved home coordinates — **z
 }
 ```
 
-> **Implementation note (DEMO-3).** The code differs from the sketch above: `GET` returns `{ "home": { ... } }` and requires `share_location` consent for caregivers, and `PUT` is **elder-only** for the elder's own id (caregivers cannot write). `PUT` accepts partial updates; `null` clears a field; latitude and longitude must be sent together (`INVALID_HOME_COORDINATES`); an empty update returns `NO_FIELDS_TO_UPDATE`. This discrepancy with the contract is an open owner decision.
+> **Implementation note (DEMO-3).** `GET` returns `{ "home": { ... } }` and requires `share_location` consent for caregivers. `PUT` accepts partial updates: an elder can update only their own address, and an approved Family Mobile caregiver can update a linked elder's address only when `share_location` consent exists. Family Web is read-only and receives `403 WEB_PORTAL_READ_ONLY`; unlinked or unapproved caregivers, and caregivers without `share_location`, receive `403`. `null` clears a field; latitude and longitude must be sent together (`INVALID_HOME_COORDINATES`); an empty update returns `NO_FIELDS_TO_UPDATE`.
 
 #### `POST /api/locations/log`
 - **Privacy Constraint:** Strictly foreground-only (`context`: `"hospital_search"` | `"way_home"` | `"sos"`). Continuous background GPS tracking and safe-zone geofencing are out of scope.
@@ -533,7 +533,7 @@ Powers `FamilyAlertsScreen` (`223:4237` 4-tab filter: `all | meds | sos | daily`
 | `emergency_escalated` / `emergency_cancelled` / `emergency_resolved` / `all_contacts_exhausted` | SOS moves to next priority (`1 -> 2 -> 3`), cancels, resolves, or exhausts family contacts | `{ "event_id": "emg_123", "to_priority": 2, "contact_id": "contact_tarek" }` (or `{ "event_id": "emg_123" }`) |
 | `link_request_created` / `link_request_updated` | Family pairing request created or approved/declined by elder | `{ "request_id": "req_tarek_hassan", "status": "approved" }` |
 
-> **Implementation note (DEMO-3):** `elder_status_update` is emitted for three triggers with these values, chosen as an implementation decision (the table above defines the triggers and one example only): check-in `status: "checked_in"` with the recorded `mood`; an elder newly completing a medication dose (`type = med`; routine reminders, skipped or repeated doses and caregiver-logged doses emit nothing) `status: "took_medicine"`, `mood: null`; a home-address update `status: "address_updated"`, `mood: null`. Mobile must handle these values.
+> **Implementation note (DEMO-3):** `elder_status_update` is emitted for three triggers with these values, chosen as an implementation decision (the table above defines the triggers and one example only): check-in `status: "checked_in"` with the recorded `mood`; an elder newly completing a medication dose (`type = med`; routine reminders, skipped or repeated doses and caregiver-logged doses emit nothing) `status: "took_medicine"`, `mood: null`; an elder's own home-address update `status: "address_updated"`, `mood: null` (an approved caregiver's address update is saved but emits nothing). Mobile must handle these values.
 
 ---
 
@@ -650,6 +650,7 @@ The AI service **never** needs direct access to the phone's OS or UI. Instead, F
 - **Scope & Safety (`OS-1` & `NFR-7`):** Strictly extracts **printed text** from Egyptian Arabic/English medicine packaging (`gemini-2.5-flash`, `temperature = 0.0`). **Never** guesses dosing frequency, meal timing, or handwritten prescriptions. Mandatory human-in-the-loop review banner before caregiver taps Save.
 - **Privacy (Egypt PDPL Law No. 151 of 2020):** Node.js uses `multer.memoryStorage()` (RAM only, max `4 MB`), forwards image bytes to FastAPI, and discards them immediately — **zero** disk/database image persistence and **zero** DB schema changes.
 - **Request (`multipart/form-data`):** Field `image` (compressed JPEG/PNG/WEBP `<= 1024px`, `<= 4 MB`), protected by Caregiver JWT on Node.js (`POST /api/reminders/scan-box`).
+- **Service configuration:** `AI_SERVICE_URL` is the AI service URL and `SERVICE_KEY` is the existing service-to-service authentication key. Both are required to forward a scan; Node sends the key in the `X-Service-Key` header. There is no separate `AI_SERVICE_KEY`; if either is missing the endpoint returns `503 AI_SERVICE_NOT_CONFIGURED` and no upstream request is made. Neither value is ever logged or returned.
 - **Response (`200 OK`):**
 ```json
 {

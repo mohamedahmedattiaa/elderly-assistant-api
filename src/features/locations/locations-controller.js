@@ -1,5 +1,3 @@
-import { AppError } from '../../middleware/error-handler.js';
-
 import { isUuid, locationError } from './locations-schemas.js';
 
 export function createLocationsController({ service }) {
@@ -32,22 +30,6 @@ export function createLocationsController({ service }) {
         req.user.role === 'family' ? consentMiddleware(req, res, next) : next();
     },
 
-    // Only the elder can update their own home address.
-    requireOwnHomeAddress(req, _res, next) {
-      if (req.user.user_id !== req.params.elderId) {
-        return next(
-          new AppError(
-            403,
-            'FORBIDDEN',
-            'يمكنك تحديث عنوان منزلك فقط',
-            'You can only update your own home address'
-          )
-        );
-      }
-
-      return next();
-    },
-
     async getHomeAddress(req, res, next) {
       try {
         return res.json(await service.getHomeAddress(req.params.elderId));
@@ -58,7 +40,11 @@ export function createLocationsController({ service }) {
 
     async updateHomeAddress(req, res, next) {
       try {
-        return res.json(await service.updateHomeAddress(req.params.elderId, req.body));
+        return res.json(
+          await service.updateHomeAddress(req.params.elderId, req.body, {
+            actorRole: req.user.role,
+          })
+        );
       } catch (error) {
         return next(error);
       }

@@ -275,7 +275,12 @@ test('dose log: failed dose logs emit no elder_status_update', async () => {
 
 // ------------------------------------------------------------ home address
 
-async function withHomeAddress(repoOverrides, user, fn, { socket = recordingSocket() } = {}) {
+async function withHomeAddress(
+  repoOverrides,
+  user,
+  fn,
+  { socket = recordingSocket(), consent } = {}
+) {
   const calls = [];
   const repo = {
     updateHomeAddress: async (id, update) => {
@@ -295,7 +300,8 @@ async function withHomeAddress(repoOverrides, user, fn, { socket = recordingSock
   });
   const app = await serve(
     '/api/elders',
-    (authMiddleware) => createHomeAddressRouter({ service, authMiddleware }),
+    (authMiddleware) =>
+      createHomeAddressRouter({ service, authMiddleware, ...(consent && { consent }) }),
     user
   );
   try {
@@ -324,6 +330,21 @@ test('home address: a successful update emits address_updated with null mood', a
   });
 });
 
+test('home address: an approved caregiver update is saved but emits nothing', async () => {
+  const caregiver = { role: 'family', user_id: CAREGIVER };
+  await withHomeAddress(
+    {},
+    caregiver,
+    async (url, socket, calls) => {
+      const response = await send(url, 'PUT', { home_address: '9 Care St' });
+      assert.equal(response.status, 200);
+      assert.deepEqual(calls, [['update', ELDER, { home_address: '9 Care St' }]]);
+      assert.deepEqual(socket.statusEvents(), []);
+    },
+    { consent: () => (_req, _res, next) => next() }
+  );
+});
+
 test('home address: caregiver recipients come from approved share_location links only', async () => {
   const queries = [];
   const { createLocationsRepository } =
@@ -347,7 +368,7 @@ test('home address: refused or failed updates emit nothing', async () => {
   try {
     const elder = { role: 'elder', user_id: ELDER };
     const cases = [
-      [{}, { role: 'family', user_id: CAREGIVER }, { home_address: 'x' }, 403],
+      [{}, { role: 'family', user_id: CAREGIVER, client_type: 'web' }, { home_address: 'x' }, 403],
       [{}, { role: 'elder', user_id: OTHER }, { home_address: 'x' }, 403],
       [{}, elder, {}, 400],
       [{}, elder, { home_latitude: 30 }, 400],

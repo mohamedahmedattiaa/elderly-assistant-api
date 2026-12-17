@@ -57,9 +57,14 @@ test('scan service passes through detected:false', async () => {
   assert.deepEqual(await service.scanMedicationBox(FILE), { detected: false });
 });
 
-test('scan service: missing url or key is 503 AI_SERVICE_NOT_CONFIGURED and never calls out', async () => {
+test('scan service: missing AI_SERVICE_URL or SERVICE_KEY is 503 and never calls out', async () => {
   let called = false;
-  for (const config of [() => ({}), () => ({ url: 'http://x' }), () => ({ key: 'k' })]) {
+  for (const config of [
+    () => ({}),
+    () => ({ key: 'k' }),
+    () => ({ url: '', key: 'k' }),
+    () => ({ url: 'http://x' }),
+  ]) {
     const service = createScanService({
       config,
       fetchImpl: async () => {
@@ -72,6 +77,116 @@ test('scan service: missing url or key is 503 AI_SERVICE_NOT_CONFIGURED and neve
     );
   }
   assert.equal(called, false);
+});
+
+test('scan-box handler maps upstream errors safely without logging or exposing the key', async () => {
+  const secret = 'secret-key';
+  const controller = createRemindersController({
+    service: {},
+    scanService: createScanService({
+      config: () => ({ url: 'http://ai.internal:8000', key: secret }),
+      fetchImpl: async () => jsonResponse({ detail: `${secret} rejected` }, 401),
+    }),
+  });
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...args) => logged.push(args);
+  try {
+    await withScanBoxApi(controller, async (url) => {
+      const response = await fetch(url, {
+        method: 'POST',
+      });
+      const body = await response.text();
+      assert.equal(response.status, 502);
+      assert.ok(!body.includes(secret));
+    });
+    assert.deepEqual(logged, []);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test('scan-box handler returns 503 AI_SERVICE_NOT_CONFIGURED without an AI_SERVICE_URL', async () => {
+  let called = false;
+  const controller = createRemindersController({
+    service: {},
+    scanService: createScanService({
+      config: () => ({ key: 'shared-key' }),
+      fetchImpl: async () => {
+        called = true;
+      },
+    }),
+  });
+  await withScanBoxApi(controller, async (url) => {
+    const response = await fetch(url, { method: 'POST' });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.code, 'AI_SERVICE_NOT_CONFIGURED');
+  });
+  assert.equal(called, false);
+});
+
+test('scan service: a URL without SERVICE_KEY is not forwarded', async () => {
+  let called = false;
+  const service = createScanService({
+    config: () => ({ url: 'http://ai.internal:8000' }),
+    fetchImpl: async () => {
+      called = true;
+    },
+  });
+  await assert.rejects(
+    service.scanMedicationBox(FILE),
+    (error) => error.status === 503 && error.code === 'AI_SERVICE_NOT_CONFIGURED'
+  );
+  assert.equal(called, false);
+});
+
+test('scan service: the default configuration reads AI_SERVICE_URL and the shared SERVICE_KEY', async () => {
+  const saved = {
+    url: process.env.AI_SERVICE_URL,
+    key: process.env.SERVICE_KEY,
+    legacy: process.env.AI_SERVICE_KEY,
+  };
+  process.env.AI_SERVICE_URL = 'http://ai.internal:8000';
+  process.env.SERVICE_KEY = 'shared-key-for-test';
+  // The retired variable must have no effect, even when set.
+  process.env.AI_SERVICE_KEY = 'retired-key-for-test';
+  let seen;
+  try {
+    const service = createScanService({
+      fetchImpl: async (url, options) => {
+        seen = { url, headers: options.headers };
+        return jsonResponse({ detected: false });
+      },
+    });
+    await service.scanMedicationBox(FILE);
+  } finally {
+    for (const [name, value] of [
+      ['AI_SERVICE_URL', saved.url],
+      ['SERVICE_KEY', saved.key],
+      ['AI_SERVICE_KEY', saved.legacy],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.equal(seen.url, 'http://ai.internal:8000/ai/scan-medication');
+  assert.equal(seen.headers['X-Service-Key'], 'shared-key-for-test');
+  assert.ok(!JSON.stringify(seen.headers).includes('retired-key-for-test'));
+});
+
+test('scan service: the service key never appears in an error returned to the caller', async () => {
+  for (const fetchImpl of [
+    async () => jsonResponse({ detail: 'secret-key rejected' }, 401),
+    async () => {
+      throw new Error('connect failed for secret-key');
+    },
+  ]) {
+    const service = createScanService({ config: CONFIG, fetchImpl });
+    await assert.rejects(service.scanMedicationBox(FILE), (error) => {
+      assert.ok(!JSON.stringify({ ...error, message: error.message }).includes('secret-key'));
+      return true;
+    });
+  }
 });
 
 test('scan service: a timeout is 504 AI_SERVICE_TIMEOUT', async () => {
@@ -122,6 +237,26 @@ function runScanBox(controller, req) {
     };
     controller.scanBox(req, res, (error) => resolve({ error }));
   });
+}
+
+async function withScanBoxApi(controller, fn) {
+  const app = express();
+  app.post(
+    '/scan-box',
+    (req, _res, next) => {
+      req.file = FILE;
+      next();
+    },
+    controller.scanBox
+  );
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  try {
+    await fn(`http://127.0.0.1:${server.address().port}/scan-box`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 test('scan-box handler: no image is 400 IMAGE_REQUIRED and the AI service is not called', async () => {
@@ -210,7 +345,7 @@ test('the scan service never writes the image anywhere (buffer is only forwarded
   assert.ok(!/from 'node:fs'|writeFile|createWriteStream|diskStorage/.test(source));
 });
 
-test('env: AI service settings are optional and blank means unconfigured', () => {
+test('env: AI_SERVICE_URL and the shared SERVICE_KEY are optional; AI_SERVICE_KEY is not a setting', () => {
   const base = {
     DATABASE_URL: 'postgres://u:p@localhost/db',
     REDIS_URL: 'redis://localhost:6379',
@@ -218,13 +353,20 @@ test('env: AI service settings are optional and blank means unconfigured', () =>
     JWT_REFRESH_SECRET: 'y'.repeat(16),
   };
   assert.equal(parseEnv(base).AI_SERVICE_URL, undefined);
+  assert.equal(parseEnv(base).SERVICE_KEY, undefined);
   assert.equal(
-    parseEnv({ ...base, AI_SERVICE_URL: '', AI_SERVICE_KEY: '' }).AI_SERVICE_URL,
+    parseEnv({ ...base, AI_SERVICE_URL: '', SERVICE_KEY: '' }).AI_SERVICE_URL,
     undefined
   );
+  assert.equal(parseEnv({ ...base, AI_SERVICE_URL: '', SERVICE_KEY: '' }).SERVICE_KEY, undefined);
+  const configured = parseEnv({ ...base, AI_SERVICE_URL: 'http://ai:8000', SERVICE_KEY: 'k' });
+  assert.equal(configured.AI_SERVICE_URL, 'http://ai:8000');
+  assert.equal(configured.SERVICE_KEY, 'k');
+  // There is no separate AI-specific authentication key.
   assert.equal(
-    parseEnv({ ...base, AI_SERVICE_URL: 'http://ai:8000', AI_SERVICE_KEY: 'k' }).AI_SERVICE_KEY,
-    'k'
+    Object.hasOwn(parseEnv({ ...base, AI_SERVICE_URL: 'http://ai:8000' }), 'AI_SERVICE_KEY'),
+    false
   );
+  assert.equal(Object.hasOwn(configured, 'AI_SERVICE_KEY'), false);
   assert.throws(() => parseEnv({ ...base, AI_SERVICE_URL: 'not a url' }));
 });

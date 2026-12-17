@@ -7,6 +7,7 @@ import { withApp } from './helpers/app-harness.js';
 import { ADMIN, CAREGIVER, ELDER, OTHER_ELDER, THING } from './helpers/fixture-tokens.js';
 
 const family = { userId: CAREGIVER, role: 'family' };
+const familyWeb = { ...family, clientType: 'web' };
 const elder = { userId: ELDER, role: 'elder' };
 const admin = { userId: ADMIN, role: 'admin' };
 
@@ -78,13 +79,13 @@ const CASES = [
     'INVALID_REQUEST',
   ],
   [
-    'home address PUT by caregiver',
+    'home address PUT by Family Web',
     'PUT',
     `/api/elders/${ELDER}/home-address`,
-    family,
+    familyWeb,
     {},
     403,
-    'FORBIDDEN',
+    'WEB_PORTAL_READ_ONLY',
   ],
   [
     'home address PUT for another elder',

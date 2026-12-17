@@ -43,9 +43,12 @@ export function createLocationsRouter({
 }
 
 // Mounted on /api/elders after the other elder routers. GET keeps its
-// { home: {...} } response and share_location consent; PUT stays elder-only.
+// { home: {...} } response. PUT is open to the elder (own id only) and to an
+// approved caregiver with share_location consent using the mobile app; the
+// elder id comes from the URL only, so a body field cannot retarget the update.
 export function createHomeAddressRouter({
   query = defaultQuery,
+  consent = requireConsent,
   socket,
   repo = createLocationsRepository({ query }),
   service = createLocationsService({ repo, socket }),
@@ -56,12 +59,16 @@ export function createHomeAddressRouter({
 
   router.use(authMiddleware, blockAdmin);
 
-  router.get('/:elderId/home-address', requireConsent('share_location'), controller.getHomeAddress);
+  router.get('/:elderId/home-address', consent('share_location'), controller.getHomeAddress);
 
+  // Order: role, then the mobile gate (a web caregiver is refused before any
+  // lookup), then consent: an elder must be the target elder, a caregiver needs
+  // an approved link with share_location.
   router.put(
     '/:elderId/home-address',
-    requireRole('elder'),
-    controller.requireOwnHomeAddress,
+    requireRole('elder', 'family'),
+    requireMobileClientAuthorization,
+    consent('share_location'),
     controller.updateHomeAddress
   );
 

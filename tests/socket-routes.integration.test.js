@@ -876,10 +876,13 @@ test('elder_status_update: home address reaches the elder and share_location car
   );
   const room = await listeners();
 
-  // A caregiver cannot change the address, and a refused update emits nothing.
-  const refused = await call('PUT', `/api/elders/${fixture.elder}/home-address`, mobile(), {
-    home_address: 'Not allowed',
-  });
+  // Family Web cannot change the address, and a refused update emits nothing.
+  const refused = await call(
+    'PUT',
+    `/api/elders/${fixture.elder}/home-address`,
+    familyToken(fixture.linked, 'web'),
+    { home_address: 'Not allowed' }
+  );
   assert.equal(refused.status, 403);
   const invalid = await call('PUT', `/api/elders/${fixture.elder}/home-address`, elderToken(), {});
   assert.equal(invalid.status, 400);
@@ -910,9 +913,115 @@ test('elder_status_update: home address reaches the elder and share_location car
     assert.equal(eventsOf(outsider, EVENTS.ELDER_STATUS_UPDATE).length, 0);
   }
 
+  // An approved caregiver's update is saved but is not announced.
+  const byCaregiver = await call('PUT', `/api/elders/${fixture.elder}/home-address`, mobile(), {
+    home_address: '15 Caregiver St',
+  });
+  assert.equal(byCaregiver.status, 200, JSON.stringify(byCaregiver.body));
+  await settle();
+  for (const who of Object.values(room)) {
+    assert.equal(
+      eventsOf(who, EVENTS.ELDER_STATUS_UPDATE).length,
+      who === room.elder || who === room.linked ? 1 : 0
+    );
+  }
+
   const emitted = await committedAtEmit();
   assert.ok(
     emitted.every((entry) => entry.committed),
     'emitted before commit'
   );
+});
+
+test('home address PUT: live authorization matrix, partial updates and invalid input', async (t) => {
+  if (!dbReady) return t.skip('database unavailable');
+  await pool.query(
+    `UPDATE elder_caregiver_link SET share_location = (caregiver_id = $2)
+     WHERE user_id = $1`,
+    [fixture.elder, fixture.linked]
+  );
+  const url = `/api/elders/${fixture.elder}/home-address`;
+  const stored = async () =>
+    (
+      await pool.query(
+        'SELECT home_address, home_latitude, home_longitude FROM elder_user WHERE user_id = $1',
+        [fixture.elder]
+      )
+    ).rows[0];
+
+  // Web, unlinked, and no-consent callers are refused and change nothing.
+  const refusals = [
+    [familyToken(fixture.linked, 'web'), 'WEB_PORTAL_READ_ONLY'],
+    [familyToken(fixture.stranger, 'mobile'), 'FORBIDDEN'],
+    [familyToken(fixture.optedOut, 'mobile'), 'FORBIDDEN'],
+  ];
+  for (const [token, code] of refusals) {
+    const res = await call('PUT', url, token, { home_address: 'Refused' });
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, code);
+  }
+  assert.notEqual((await stored()).home_address, 'Refused');
+
+  // An unapproved link is also refused.
+  await pool.query(
+    `UPDATE elder_caregiver_link SET consent_status = 'pending'
+     WHERE user_id = $1 AND caregiver_id = $2`,
+    [fixture.elder, fixture.linked]
+  );
+  const pending = await call('PUT', url, familyToken(fixture.linked, 'mobile'), {
+    home_address: 'Refused',
+  });
+  assert.equal(pending.status, 403);
+  await pool.query(
+    `UPDATE elder_caregiver_link SET consent_status = 'approved'
+     WHERE user_id = $1 AND caregiver_id = $2`,
+    [fixture.elder, fixture.linked]
+  );
+
+  // Another elder cannot write this elder's address.
+  const otherElder = tokens.issueAccess({
+    user_id: fixture.stranger,
+    role: 'elder',
+    phone: '+201000000003',
+  });
+  assert.equal((await call('PUT', url, otherElder, { home_address: 'Refused' })).status, 403);
+
+  // An approved mobile caregiver with share_location may write; a body elder_id is ignored.
+  const full = await call('PUT', url, familyToken(fixture.linked, 'mobile'), {
+    elder_id: fixture.stranger,
+    home_address: '1 Live St',
+    home_latitude: 30.1,
+    home_longitude: 31.2,
+  });
+  assert.equal(full.status, 200, JSON.stringify(full.body));
+  assert.deepEqual(await stored(), {
+    home_address: '1 Live St',
+    home_latitude: 30.1,
+    home_longitude: 31.2,
+  });
+
+  // Partial updates keep the omitted fields.
+  assert.equal((await call('PUT', url, elderToken(), { home_address: '2 Live St' })).status, 200);
+  assert.deepEqual(await stored(), {
+    home_address: '2 Live St',
+    home_latitude: 30.1,
+    home_longitude: 31.2,
+  });
+  const coords = { home_latitude: 29.5, home_longitude: 32.5 };
+  assert.equal((await call('PUT', url, elderToken(), coords)).status, 200);
+  assert.deepEqual(await stored(), { home_address: '2 Live St', ...coords });
+
+  // Invalid numbers are rejected before any write.
+  const bad = [
+    { home_latitude: 'NaN', home_longitude: 31 },
+    { home_latitude: 'Infinity', home_longitude: 31 },
+    { home_latitude: 91, home_longitude: 31 },
+    { home_latitude: 30, home_longitude: -181 },
+    { home_latitude: 30 },
+  ];
+  for (const body of bad) {
+    const res = await call('PUT', url, elderToken(), body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(await stored(), { home_address: '2 Live St', ...coords });
 });
