@@ -1,4 +1,4 @@
-import { getDirections } from '../../infra/maps/googleMapsClient.js';
+import { getDirections } from './way-home-maps.js';
 
 export function createWayHomeService({ directions = getDirections } = {}) {
   return {

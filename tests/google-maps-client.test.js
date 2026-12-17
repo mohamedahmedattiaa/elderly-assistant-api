@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { getDirections } from '../src/infra/maps/googleMapsClient.js';
+import { getDirections } from '../src/features/way-home/way-home-maps.js';
 
 // Encoded polyline for (38.5,-120.2) -> (40.7,-120.95) -> (43.252,-126.453)
 // from Google's polyline documentation.
