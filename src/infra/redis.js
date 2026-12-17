@@ -18,6 +18,7 @@ export function createRedisClient(url = process.env.REDIS_URL || 'redis://localh
   const client = new Redis(url, {
     lazyConnect: true,
     maxRetriesPerRequest: null,
+    family: 0,
   });
 
   client.on('error', (err) => {
