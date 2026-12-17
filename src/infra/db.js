@@ -6,10 +6,30 @@ const DEFAULT_POOL_CONFIG = Object.freeze({
   idleTimeoutMillis: 30000,
 });
 
+function shouldUseSsl(url) {
+  if (process.env.DATABASE_SSL === 'true') {
+    return true;
+  }
+  if (typeof url !== 'string' || !url) {
+    return false;
+  }
+  return (
+    url.includes('sslmode=require') || url.includes('.supabase.co') || url.includes('.supabase.com')
+  );
+}
+
 export function createDbPool(connectionString = process.env.DATABASE_URL, options = {}) {
+  const sslOption =
+    options.ssl !== undefined
+      ? options.ssl
+      : shouldUseSsl(connectionString)
+        ? { rejectUnauthorized: false }
+        : undefined;
+
   const dbPool = new pg.Pool({
     ...DEFAULT_POOL_CONFIG,
     ...options,
+    ...(sslOption ? { ssl: sslOption } : {}),
     connectionString,
   });
 

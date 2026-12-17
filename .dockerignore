@@ -1,0 +1,14 @@
+node_modules
+.git
+.github
+.env
+.env.*
+!.env.example
+tests
+docs
+cloudflare
+coverage
+*.log
+.vscode
+.DS_Store
+Thumbs.db
