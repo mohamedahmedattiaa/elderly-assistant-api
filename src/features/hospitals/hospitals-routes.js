@@ -13,6 +13,15 @@ import { idempotency } from '../../middleware/idempotency.js';
 import { createHospitalsController } from './hospitals-controller.js';
 import { createHospitalsService } from './hospitals-service.js';
 
+// Hospital phone numbers may be landlines, so the app-wide mobile (E.164)
+// normalizer must not run on /api/hospitals. The exemption is exact: a path
+// such as /api/hospitals-extra is still normalized.
+const HOSPITALS_PATH = /^\/api\/hospitals(\/|$)/;
+
+export function skipsMobilePhoneNormalization(req) {
+  return HOSPITALS_PATH.test(req.path);
+}
+
 export function createHospitalsRouter({
   socket = createNoopSocketGateway(),
   service = createHospitalsService({ socket }),

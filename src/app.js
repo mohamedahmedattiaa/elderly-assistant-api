@@ -18,7 +18,10 @@ import { createNoopSocketGateway } from './infra/socket.js';
 import { createRemindersRouter } from './features/reminders/reminders-routes.js';
 import { createAppointmentsRouter } from './features/appointments/appointments-routes.js';
 import { createCheckinsRouter } from './features/checkins/checkins-routes.js';
-import { createHospitalsRouter } from './features/hospitals/hospitals-routes.js';
+import {
+  createHospitalsRouter,
+  skipsMobilePhoneNormalization,
+} from './features/hospitals/hospitals-routes.js';
 
 import { createMedicalCardRouter } from './features/medical-card/medical-card-routes.js';
 import { createReportsRouter } from './features/reports/reports-routes.js';
@@ -55,11 +58,11 @@ export function createApp({
   app.use(cors());
   app.use(express.json());
 
-  // Normalize phone numbers except hospital routes.
+  // Normalize phone numbers on every route unless a feature declares an exemption.
   const normalizePhone = normalizePhoneMiddleware();
 
   app.use((req, res, next) => {
-    if (/^\/api\/hospitals(\/|$)/.test(req.path)) {
+    if (skipsMobilePhoneNormalization(req)) {
       return next();
     }
 
